@@ -30,3 +30,14 @@ pub fn check(
     after_interface: usize,
     out: &mut Section,
 ) -> LiteralStatus;
+
+/// Check the generic standalone loader's literal directory.
+/// This authenticates nominal TLV framing and digest, or the scalar width, over the original bytes.
+/// The generic Rust loader accepts an opaque nominal payload. Deployable contracts use check().
+pub fn generic_directory(
+    profile: Profile, image: &[u8], used: usize, header_len: usize, out: &mut Section,
+) -> LiteralStatus;
+
+/// Check every indexed opcode after the loader's syscall admission, including words following HALT.
+/// The directory must have been validated against the same original immutable image.
+pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section) -> bool;

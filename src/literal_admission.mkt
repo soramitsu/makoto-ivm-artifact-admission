@@ -116,7 +116,7 @@ fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> Literal
         LiteralStatus::InvalidPayload
     }
 }
-fn validate_entries(profile: Profile, image: &[u8], start: usize, s: Section) -> LiteralStatus {
+fn validate_entries(profile: Profile, image: &[u8], start: usize, s: Section, typed: bool) -> LiteralStatus {
     if s.count == 0 {
         return if s.data_start == s.data_end {
             LiteralStatus::Checked
@@ -160,7 +160,9 @@ fn validate_entries(profile: Profile, image: &[u8], start: usize, s: Section) ->
             if !pointer_abi::allowed(profile, view.kind) {
                 return LiteralStatus::InvalidDirectory;
             }
-            let status = payload_status(view.kind, &image, view.start, view.start + view.length);
+            let status = if typed {
+                payload_status(view.kind, &image, view.start, view.start + view.length)
+            } else { LiteralStatus::Checked };
             if status == LiteralStatus::InvalidPayload
                 || (outcome == LiteralStatus::Checked
                     && status == LiteralStatus::UnsupportedPayload) {
@@ -172,12 +174,13 @@ fn validate_entries(profile: Profile, image: &[u8], start: usize, s: Section) ->
     }
     outcome
 }
-pub fn check(
+fn inspect(
     profile: Profile,
     image: &[u8],
     used: usize,
     after_interface: usize,
     out: &mut Section,
+    typed: bool,
 ) -> LiteralStatus {
     let mut header = Header {
         metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
@@ -189,7 +192,7 @@ pub fn check(
     if header_status != Status::Valid {
         return LiteralStatus::InvalidHeader;
     }
-    if !stages_join(profile, header, &image, used, after_interface) {
+    if (!typed && header.declares_contract) || !stages_join(profile, header, &image, used, after_interface) {
         return LiteralStatus::InvalidSections;
     }
     let s = match coordinates(&image, used, header.header_len, after_interface) {
@@ -198,13 +201,28 @@ pub fn check(
             return LiteralStatus::InvalidSections;
         }
     };
-    if (used - s.code_start) % 4 != 0 {
+    if typed && (used - s.code_start) % 4 != 0 {
         return LiteralStatus::InvalidCodeLength;
     }
-    let status = validate_entries(profile, &image, after_interface, s);
+    let status = validate_entries(profile, &image, after_interface, s, typed);
     if status == LiteralStatus::InvalidDirectory || status == LiteralStatus::InvalidPayload {
         return status;
     }
+    if (used - s.code_start) % 4 != 0 { return LiteralStatus::InvalidCodeLength; }
+    if typed && !references(&image, used, after_interface, s) { return LiteralStatus::InvalidReference; }
+    if status == LiteralStatus::Checked {
+        out.count = s.count;
+        out.data_start = s.data_start;
+        out.data_end = s.data_end;
+        out.code_start = s.code_start;
+    }
+    status
+}
+
+pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section) -> bool {
+    if used > image.len() || s.code_start > used || (used - s.code_start) % 4 != 0
+        || after_interface > s.code_start || s.count > 65536 { return false; }
+    if s.count > 0 && (s.code_start - after_interface < 16 || s.count > (s.code_start - after_interface - 16) / 8) { return false; }
     let mut pc = s.code_start;
     while pc < used
         decreases used - pc
@@ -214,18 +232,24 @@ pub fn check(
             let index = (image[pc] as usize) | ((image[pc + 1] as usize) << 8);
             if index >= s.count
                 || (image[after_interface + 16 + 8 * index + 7] == 1) != (op == 0x35) {
-                return LiteralStatus::InvalidReference;
+                return false;
             }
         }
         pc += 4;
     }
-    if status == LiteralStatus::Checked {
-        out.count = s.count;
-        out.data_start = s.data_start;
-        out.data_end = s.data_end;
-        out.code_start = s.code_start;
-    }
-    status
+    true
+}
+
+pub fn check(
+    profile: Profile, image: &[u8], used: usize, after_interface: usize, out: &mut Section,
+) -> LiteralStatus {
+    inspect(profile, &image, used, after_interface, &mut out, true)
+}
+
+pub fn generic_directory(
+    profile: Profile, image: &[u8], used: usize, header_len: usize, out: &mut Section,
+) -> LiteralStatus {
+    inspect(profile, &image, used, header_len, &mut out, false)
 }
 
 #[test]
@@ -243,4 +267,20 @@ fn raw_program_with_literal_reference_requires_directory() {
     assert missing == LiteralStatus::InvalidReference;
     let foreign = check(Profile::C10RuntimeLifecycle, &image, 52, 48, &mut s);
     assert foreign == LiteralStatus::InvalidHeader;
+}
+
+#[test]
+fn standalone_layout_requires_the_fixed_header_and_no_contract_interface() {
+    let mut image = [0u8; 60];
+    let profile = Profile::BaselineAbiV1;
+    let meta = Metadata { major: 1, minor: 1, mode: 0, cycles: 0, abi_version: 1 };
+    let length = program_header::encode(profile, meta, 0, &mut image);
+    let mut s = Section { count: 0, data_start: 0, data_end: 0, code_start: 0 };
+    let raw = generic_directory(profile, &image, 53, 49, &mut s);
+    assert length == Some(49) && raw == LiteralStatus::Checked && s.code_start == 49;
+    let wrong = generic_directory(profile, &image, 53, 50, &mut s);
+    assert wrong == LiteralStatus::InvalidSections && s.code_start == 49;
+    image[49] = 67; image[50] = 78; image[51] = 84; image[52] = 82;
+    let contract = generic_directory(profile, &image, 57, 49, &mut s);
+    assert contract == LiteralStatus::InvalidSections && s.code_start == 49;
 }
