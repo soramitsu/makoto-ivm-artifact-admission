@@ -1,0 +1,246 @@
+use byteorder::Endian;
+use pointer_abi::Kind;
+use program_header::Header;
+use program_header::Metadata;
+use numeric_frame::NumericKind;
+use program_header::Status;
+
+fn word(image: &[u8], at: usize) -> usize {
+    // Callers establish the four-byte region before reading it.
+    (image[at] as usize)
+        | ((image[at + 1] as usize) << 8)
+        | ((image[at + 2] as usize) << 16)
+        | ((image[at + 3] as usize) << 24)
+}
+fn tag(image: &[u8], at: usize, end: usize, expected: &[u8; 4]) -> bool {
+    at <= end
+        && end - at >= 4
+        && image[at] == expected[0]
+        && image[at + 1] == expected[1]
+        && image[at + 2] == expected[2]
+        && image[at + 3] == expected[3]
+}
+fn stages_join(profile: Profile, header: Header, image: &[u8], used: usize, after: usize) -> bool {
+    let begin = header.header_len;
+    if header.declares_contract {
+        if profile == Profile::C10GenericCarrier || used - begin < 8 {
+            return false;
+        }
+        let n = word(&image, begin + 4);
+        if n > used - begin - 8 || after != begin + 8 + n {
+            return false;
+        }
+    } else if profile == Profile::C10RuntimeLifecycle || after != begin {
+        return false;
+    }
+    let debug = b"DBG1";
+    !tag(&image, after, used, &debug)
+}
+fn coordinates(image: &[u8], used: usize, header: usize, start: usize) -> Option<Section> {
+    let marker = b"LTLB";
+    if !tag(&image, start, used, &marker) {
+        // Same prefix window as the ABI parser: refuse a literal table hidden by zero padding.
+        let mut i = header;
+        let mut scan = true;
+        while scan && i < used && i - header <= 32
+            decreases used - i
+        {
+            if tag(&image, i, used, &marker) {
+                return None;
+            }
+            scan = image[i] == 0;
+            i += 1;
+        }
+        return Some(Section { count: 0, data_start: start, data_end: start, code_start: start });
+    }
+    if used - start < 16 {
+        return None;
+    }
+    let count = word(&image, start + 4);
+    let post = word(&image, start + 8);
+    let length = word(&image, start + 12);
+    if count > 65536 || count > (used - start - 16) / 8 || post > 3 {
+        return None;
+    }
+    let data = start + 16 + count * 8;
+    if length > used - data {
+        return None;
+    }
+    let end = data + length;
+    if post > used - end || post != (4 - (end - header) % 4) % 4 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < post
+        decreases post - i
+    {
+        if image[end + i] != 0 {
+            return None;
+        }
+        i += 1;
+    }
+    Some(Section { count: count, data_start: data, data_end: end, code_start: end + post })
+}
+fn position(image: &[u8], start: usize, s: Section, index: usize) -> Option<usize> {
+    let at = start + 16 + 8 * index;
+    let raw = match byteorder::read_uint(&image, at, s.data_start, 8, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let relative = raw & 0x00ffffffffffffff;
+    if raw >> 56 > 1 || relative >= (s.data_end - start) as u64 {
+        return None;
+    }
+    Some(start + relative as usize)
+}
+fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> LiteralStatus {
+    let numeric = match kind {
+        Kind::Int => NumericKind::Integer,
+        Kind::Decimal => NumericKind::Decimal,
+        Kind::Quantity => NumericKind::Quantity,
+        Kind::Blob => {
+            return LiteralStatus::Checked;
+        }
+        Kind::NoritoBytes => {
+            return LiteralStatus::Checked;
+        }
+        _ => {
+            return LiteralStatus::UnsupportedPayload;
+        }
+    };
+    if numeric_frame::valid(numeric, &image, start, end) {
+        LiteralStatus::Checked
+    } else {
+        LiteralStatus::InvalidPayload
+    }
+}
+fn validate_entries(profile: Profile, image: &[u8], start: usize, s: Section) -> LiteralStatus {
+    if s.count == 0 {
+        return if s.data_start == s.data_end {
+            LiteralStatus::Checked
+        } else {
+            LiteralStatus::InvalidDirectory
+        };
+    }
+    let mut begin = s.data_start;
+    if position(&image, start, s, 0) != Some(begin) {
+        return LiteralStatus::InvalidDirectory;
+    }
+    let mut outcome = LiteralStatus::Checked;
+    let mut i: usize = 0;
+    while i < s.count
+        decreases s.count - i
+    {
+        let mut end = s.data_end;
+        if i + 1 < s.count {
+            end = match position(&image, start, s, i + 1) {
+                Some(v) => v,
+                None => {
+                    return LiteralStatus::InvalidDirectory;
+                }
+            };
+        }
+        if end <= begin {
+            return LiteralStatus::InvalidDirectory;
+        }
+        let kind = image[start + 16 + 8 * i + 7];
+        if kind == 1 {
+            if end - begin != 8 {
+                return LiteralStatus::InvalidDirectory;
+            }
+        } else {
+            let view = match pointer_abi::open_range(&image, begin, end) {
+                Some(v) => v,
+                None => {
+                    return LiteralStatus::InvalidDirectory;
+                }
+            };
+            if !pointer_abi::allowed(profile, view.kind) {
+                return LiteralStatus::InvalidDirectory;
+            }
+            let status = payload_status(view.kind, &image, view.start, view.start + view.length);
+            if status == LiteralStatus::InvalidPayload
+                || (outcome == LiteralStatus::Checked
+                    && status == LiteralStatus::UnsupportedPayload) {
+                outcome = status;
+            }
+        }
+        begin = end;
+        i += 1;
+    }
+    outcome
+}
+pub fn check(
+    profile: Profile,
+    image: &[u8],
+    used: usize,
+    after_interface: usize,
+    out: &mut Section,
+) -> LiteralStatus {
+    let mut header = Header {
+        metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
+        header_len: 0,
+        vector_length: 0,
+        declares_contract: false,
+    };
+    let header_status = program_header::inspect(profile, &image, used, &mut header);
+    if header_status != Status::Valid {
+        return LiteralStatus::InvalidHeader;
+    }
+    if !stages_join(profile, header, &image, used, after_interface) {
+        return LiteralStatus::InvalidSections;
+    }
+    let s = match coordinates(&image, used, header.header_len, after_interface) {
+        Some(v) => v,
+        None => {
+            return LiteralStatus::InvalidSections;
+        }
+    };
+    if (used - s.code_start) % 4 != 0 {
+        return LiteralStatus::InvalidCodeLength;
+    }
+    let status = validate_entries(profile, &image, after_interface, s);
+    if status == LiteralStatus::InvalidDirectory || status == LiteralStatus::InvalidPayload {
+        return status;
+    }
+    let mut pc = s.code_start;
+    while pc < used
+        decreases used - pc
+    {
+        let op = image[pc + 3];
+        if op == 0x34 || op == 0x35 {
+            let index = (image[pc] as usize) | ((image[pc + 1] as usize) << 8);
+            if index >= s.count
+                || (image[after_interface + 16 + 8 * index + 7] == 1) != (op == 0x35) {
+                return LiteralStatus::InvalidReference;
+            }
+        }
+        pc += 4;
+    }
+    if status == LiteralStatus::Checked {
+        out.count = s.count;
+        out.data_start = s.data_start;
+        out.data_end = s.data_end;
+        out.code_start = s.code_start;
+    }
+    status
+}
+
+#[test]
+fn raw_program_with_literal_reference_requires_directory() {
+    let profile = Profile::C10AbiV1;
+    let mut image = [0u8; 52];
+    let meta = Metadata { major: 1, minor: 1, mode: 0, cycles: 0, abi_version: 1 };
+    let n = program_header::encode(profile, meta, 0, &mut image);
+    assert n == Some(48);
+    let mut s = Section { count: 9, data_start: 9, data_end: 9, code_start: 9 };
+    let empty = check(profile, &image, 52, 48, &mut s);
+    assert empty == LiteralStatus::Checked && s.count == 0 && s.code_start == 48;
+    image[51] = 0x35;
+    let missing = check(profile, &image, 52, 48, &mut s);
+    assert missing == LiteralStatus::InvalidReference;
+    let foreign = check(Profile::C10RuntimeLifecycle, &image, 52, 48, &mut s);
+    assert foreign == LiteralStatus::InvalidHeader;
+}

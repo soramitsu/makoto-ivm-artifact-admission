@@ -1,0 +1,360 @@
+//! Produce literal-stage cases from the stock Rust artifact verifier and pointer/numeric codecs.
+use iroha_primitives::numeric_abi::{
+    DECIMAL_SCHEMA_HASH_V1, DecimalValueV1, INT_SCHEMA_HASH_V1, IntValueV1,
+    QUANTITY_SCHEMA_HASH_V1, QuantityValueV1,
+};
+use ivm_abi::{
+    IvmProfileId,
+    metadata::{
+        LiteralDirectory, LiteralKindV1, ProgramMetadata, ValidatedLiteral,
+        encode_literal_descriptor,
+    },
+    pointer_abi::{PointerType, encode_tlv},
+};
+use std::io::{self, BufWriter, Write as _};
+
+type Literal = (LiteralKindV1, Vec<u8>);
+fn frame(ty: PointerType, mantissa: &[u8], scale: u8) -> Vec<u8> {
+    let mut body = (mantissa.len() as u32).to_le_bytes().to_vec();
+    body.extend(mantissa);
+    let schema = match ty {
+        PointerType::Int => INT_SCHEMA_HASH_V1,
+        PointerType::Decimal => {
+            body.push(scale);
+            DECIMAL_SCHEMA_HASH_V1
+        }
+        PointerType::Quantity => {
+            body.push(scale);
+            QUANTITY_SCHEMA_HASH_V1
+        }
+        _ => unreachable!(),
+    };
+    let mut out = b"NRT0\0\0".to_vec();
+    out.extend(schema);
+    out.push(0);
+    out.extend((body.len() as u64).to_le_bytes());
+    out.extend(norito::core::hardware_crc64(&body).to_le_bytes());
+    out.push(0);
+    out.extend(body);
+    out
+}
+fn table(image: &[u8], header: usize, items: &[Literal], code: &[u8]) -> Vec<u8> {
+    let mut out = image.to_vec();
+    let prefix = 16 + 8 * items.len();
+    let length = items.iter().map(|(_, b)| b.len()).sum::<usize>();
+    let pad = (4 - (image.len() - header + prefix + length) % 4) % 4;
+    out.extend(b"LTLB");
+    out.extend((items.len() as u32).to_le_bytes());
+    out.extend((pad as u32).to_le_bytes());
+    out.extend((length as u32).to_le_bytes());
+    let mut offset = prefix;
+    for (kind, b) in items {
+        out.extend(
+            encode_literal_descriptor(*kind, offset as u64)
+                .unwrap()
+                .to_le_bytes(),
+        );
+        offset += b.len();
+    }
+    for (_, b) in items {
+        out.extend(b);
+    }
+    out.resize(out.len() + pad, 0);
+    out.extend(code);
+    out
+}
+struct Cases {
+    out: BufWriter<io::Stdout>,
+    total: usize,
+    full: usize,
+    checked: usize,
+    local: usize,
+}
+impl Cases {
+    fn size(&mut self, n: usize) {
+        self.out.write_all(&(n as u32).to_le_bytes()).unwrap();
+    }
+    fn add(&mut self, p: IvmProfileId, after: usize, b: &[u8], deploy: bool) {
+        self.total += 1;
+        // The full verifier owns all other contract checks on the real deployable corpus.
+        let admitted = deploy.then(|| {
+            self.full += 1;
+            ivm_artifact_admission::verify_contract_artifact_for_profile(b, p).is_ok()
+        });
+        let parsed = ProgramMetadata::parse_for_profile(b, p);
+        let mut coords = None;
+        let mut local = false;
+        if let Ok(h) = parsed {
+            let real_after = h.literal_section.map_or(h.code_offset, |x| x.start);
+            if real_after == after
+                && h.contract_debug.is_none()
+                && (b.len() - h.code_offset) % 4 == 0
+                && let Ok(d) =
+                    LiteralDirectory::validate(b, h.header_len, h.literal_section, p.policy())
+            {
+                let good_payloads = d.iter().all(|lit| match lit {
+                    ValidatedLiteral::I64(_) => true,
+                    ValidatedLiteral::Pointer {
+                        type_id, payload, ..
+                    } => match type_id {
+                        PointerType::Int => IntValueV1::decode_frame(payload).is_ok(),
+                        PointerType::Decimal => DecimalValueV1::decode_frame(payload).is_ok(),
+                        PointerType::Quantity => QuantityValueV1::decode_frame(payload).is_ok(),
+                        PointerType::Blob | PointerType::NoritoBytes => true,
+                        _ => {
+                            local = true;
+                            true
+                        }
+                    },
+                });
+                let good_code = b[h.code_offset..].chunks_exact(4).all(|x| {
+                    let word = u32::from_le_bytes(x.try_into().unwrap());
+                    use ivm_abi::instruction::wide::{self, memory};
+                    match wide::opcode(word) {
+                        memory::LDLIT => matches!(
+                            d.get(wide::literal_index(word)),
+                            Some(ValidatedLiteral::Pointer { .. })
+                        ),
+                        memory::LDI64 => matches!(
+                            d.get(wide::literal_index(word)),
+                            Some(ValidatedLiteral::I64(_))
+                        ),
+                        _ => true,
+                    }
+                });
+                if good_payloads && good_code {
+                    coords = Some(h.literal_section.map_or([0, after, after, after], |x| {
+                        [x.count, x.data_start, x.data_end, x.code_offset]
+                    }));
+                }
+            }
+        }
+        if let Some(admitted) = admitted {
+            assert_eq!(
+                admitted,
+                coords.is_some(),
+                "case {} changed another contract rule",
+                self.total
+            );
+        }
+        let op = match coords {
+            Some(_) if local => {
+                self.local += 1;
+                3
+            }
+            Some(_) => {
+                self.checked += 1;
+                1
+            }
+            None => 2,
+        };
+        let id = if p == IvmProfileId::BASELINE_ABI_V1 {
+            0
+        } else if p == IvmProfileId::C10_ABI_V1 {
+            1
+        } else if p == IvmProfileId::C10_RUNTIME_LIFECYCLE {
+            2
+        } else {
+            3
+        };
+        self.out.write_all(&[op, id]).unwrap();
+        self.size(b.len());
+        self.size(after);
+        self.out.write_all(b).unwrap();
+        if op == 1 {
+            for n in coords.unwrap() {
+                self.size(n)
+            }
+        }
+    }
+}
+fn main() {
+    let paths = std::env::args().skip(1).collect::<Vec<_>>();
+    let baseline = IvmProfileId::BASELINE_ABI_V1;
+    let base = std::fs::read(&paths[0]).unwrap();
+    let parsed = ProgramMetadata::parse_for_profile(&base, baseline).unwrap();
+    let section = parsed.literal_section.unwrap();
+    let mut c = Cases {
+        out: BufWriter::new(io::stdout()),
+        total: 0,
+        full: 0,
+        checked: 0,
+        local: 0,
+    };
+    let prefix = &base[..section.start];
+    let code = &base[section.code_offset..];
+    let raw =
+        LiteralDirectory::validate(&base, parsed.header_len, Some(section), baseline.policy())
+            .unwrap();
+    let mut items = Vec::new();
+    let mut pointer = None;
+    for entry in raw.iter() {
+        items.push(match entry {
+            ValidatedLiteral::I64(v) => (LiteralKindV1::I64, v.to_le_bytes().to_vec()),
+            ValidatedLiteral::Pointer {
+                type_id, payload, ..
+            } => {
+                assert_eq!(type_id, PointerType::Int);
+                pointer = Some(items.len());
+                (
+                    LiteralKindV1::PointerTlv,
+                    encode_tlv(type_id, payload).unwrap(),
+                )
+            }
+        });
+    }
+    let index = pointer.unwrap();
+    assert_eq!(table(prefix, parsed.header_len, &items, code), base);
+    c.add(baseline, prefix.len(), &base, true);
+    for ty in [
+        PointerType::Int,
+        PointerType::Decimal,
+        PointerType::Quantity,
+    ] {
+        let mut raw_values = vec![
+            vec![],
+            vec![0],
+            vec![1],
+            vec![10],
+            vec![0xf6],
+            vec![0x80],
+            vec![0, 0],
+            vec![0xff, 0xff],
+            vec![0xff],
+            vec![0x80, 0],
+            vec![0x7f, 0xff],
+            vec![0; 65],
+        ];
+        for n in 1..=64 {
+            for high in [0x7f, 0x80] {
+                let mut m = vec![0; n];
+                m[n - 1] = high;
+                raw_values.push(m);
+            }
+        }
+        for mantissa in &raw_values {
+            for scale in if ty == PointerType::Int {
+                &[0u8][..]
+            } else {
+                &[0u8, 1, 28, 29][..]
+            } {
+                items[index].1 = encode_tlv(ty, &frame(ty, mantissa, *scale)).unwrap();
+                c.add(
+                    baseline,
+                    prefix.len(),
+                    &table(prefix, parsed.header_len, &items, code),
+                    true,
+                );
+            }
+        }
+        let valid = frame(ty, &[1], 0);
+        for i in 0..valid.len() {
+            let mut fault = valid.clone();
+            fault[i] ^= 1;
+            items[index].1 = encode_tlv(ty, &fault).unwrap();
+            c.add(
+                baseline,
+                prefix.len(),
+                &table(prefix, parsed.header_len, &items, code),
+                true,
+            );
+        }
+        for other in [
+            PointerType::Int,
+            PointerType::Decimal,
+            PointerType::Quantity,
+        ] {
+            items[index].1 = encode_tlv(other, &valid).unwrap();
+            c.add(
+                baseline,
+                prefix.len(),
+                &table(prefix, parsed.header_len, &items, code),
+                true,
+            );
+        }
+    }
+    for ty in [PointerType::Blob, PointerType::NoritoBytes] {
+        for n in [0, 1, 63, 1024] {
+            items[index].1 = encode_tlv(ty, &vec![0xbe; n]).unwrap();
+            c.add(
+                baseline,
+                prefix.len(),
+                &table(prefix, parsed.header_len, &items, code),
+                true,
+            );
+        }
+    }
+    // Each injected case changes just one field in the original admitted compiler output.
+    for i in section.start + 4..section.data_end {
+        let mut b = base.clone();
+        b[i] ^= 0x80;
+        c.add(baseline, prefix.len(), &b, true);
+    }
+    for pc in (section.code_offset..base.len()).step_by(4) {
+        if matches!(base[pc + 3], 0x34 | 0x35) {
+            let mut b = base.clone();
+            b[pc..pc + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+            c.add(baseline, prefix.len(), &b, true);
+            let mut b = base.clone();
+            b[pc + 3] ^= 1;
+            c.add(baseline, prefix.len(), &b, true);
+        }
+    }
+    for path in &paths[1..] {
+        let b = std::fs::read(path).unwrap();
+        let parsed = ProgramMetadata::parse_for_profile(&b, baseline).unwrap();
+        c.add(baseline, parsed.literal_section.unwrap().start, &b, true);
+    }
+    for profile in [
+        baseline,
+        IvmProfileId::C10_ABI_V1,
+        IvmProfileId::C10_GENERIC_CARRIER,
+        IvmProfileId::C10_RUNTIME_LIFECYCLE,
+    ] {
+        let prefix = ProgramMetadata::default().encode_for_profile(profile, 0);
+        for ty in [
+            PointerType::Blob,
+            PointerType::NoritoBytes,
+            PointerType::Int,
+        ] {
+            let envelope = if ty == PointerType::Int {
+                encode_tlv(ty, &frame(ty, &[4], 0)).unwrap()
+            } else {
+                encode_tlv(ty, b"abc").unwrap()
+            };
+            let items = [
+                (LiteralKindV1::PointerTlv, envelope),
+                (LiteralKindV1::I64, 3u64.to_le_bytes().to_vec()),
+            ];
+            for ops in [
+                vec![],
+                vec![0, 0, 0, 0x34, 1, 0, 0, 0x35],
+                vec![0, 0, 0, 0x35],
+                vec![8, 0, 0, 0x34],
+                vec![0],
+            ] {
+                let b = table(&prefix, prefix.len(), &items, &ops);
+                c.add(profile, prefix.len(), &b, false);
+            }
+        }
+        let b = table(&prefix, prefix.len(), &[], &[]);
+        for n in prefix.len()..b.len() {
+            c.add(profile, prefix.len(), &b[..n], false);
+        }
+        c.add(profile, prefix.len() + 1, &b, false);
+        let mut wrong = prefix.clone();
+        wrong[4] ^= 1;
+        c.add(profile, prefix.len(), &wrong, false);
+    }
+    let prefix = ProgramMetadata::default().encode_for_profile(IvmProfileId::C10_ABI_V1, 0);
+    // All 65535 scalar descriptors and 65535 eight-byte values fit exactly in the Rust 1 MiB image.
+    let items = vec![(LiteralKindV1::I64, vec![0; 8]); 65535];
+    let b = table(&prefix, prefix.len(), &items, &[]);
+    assert_eq!(b.len() - prefix.len(), 1048576);
+    c.add(IvmProfileId::C10_ABI_V1, prefix.len(), &b, false);
+    c.out.write_all(&[0]).unwrap();
+    eprintln!(
+        "{} Rust comparisons, including {} whole-artifact admissions, {} successful literal checks and {} local unsupported types",
+        c.total, c.full, c.checked, c.local
+    );
+}

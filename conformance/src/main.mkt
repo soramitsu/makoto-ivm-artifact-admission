@@ -1,0 +1,102 @@
+use program_header::Profile;
+use literal_admission::Section;
+use literal_admission::LiteralStatus;
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            0
+        }
+    }
+}
+fn size() -> usize
+    uses io
+{
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        n |= (byte() as usize) << (8 * i) as u32;
+        i += 1;
+    }
+    n
+}
+fn fill(out: &mut [u8], used: usize)
+    uses io
+{
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        out[i] = byte();
+        i += 1;
+    }
+}
+fn profile(id: u8) -> Profile {
+    match id {
+        0 => Profile::BaselineAbiV1,
+        1 => Profile::C10AbiV1,
+        2 => Profile::C10RuntimeLifecycle,
+        _ => Profile::C10GenericCarrier,
+    }
+}
+
+fn compare(image: &mut [u8]) -> u8
+    uses io
+{
+    let mut number: usize = 0;
+    let mut cmd = byte();
+    while cmd != 0 && number < 20000
+        decreases 20000 - number
+    {
+        number += 1;
+        let p = profile(byte());
+        let used = size();
+        let after = size();
+        if used > image.len() {
+            return 2;
+        }
+        fill(&mut image, used);
+        let mut s = Section { count: 17, data_start: 13, data_end: 11, code_start: 7 };
+        let status = literal_admission::check(p, &image, used, after, &mut s);
+        let good = if cmd == 1 {
+            let count = size();
+            let start = size();
+            let end = size();
+            let code = size();
+            status == LiteralStatus::Checked
+                && s.count == count
+                && s.data_start == start
+                && s.data_end == end
+                && s.code_start == code
+        } else {
+            let original = s.count == 17
+                && s.data_start == 13
+                && s.data_end == 11
+                && s.code_start == 7;
+            if cmd == 2 {
+                original
+                    && status != LiteralStatus::Checked
+                    && status != LiteralStatus::UnsupportedPayload
+            } else {
+                original && status == LiteralStatus::UnsupportedPayload
+            }
+        };
+        if !good {
+            print_uint(number as u64);
+            return 1;
+        }
+        cmd = byte();
+    }
+    if cmd == 0 { 0 } else { 2 }
+}
+
+fn main() -> u8
+    uses io
+{
+    compare(&mut scratch_bytes(1048625))
+}

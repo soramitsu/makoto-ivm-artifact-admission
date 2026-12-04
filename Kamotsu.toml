@@ -1,0 +1,12 @@
+[package]
+name = "ivm_artifact_admission"
+version = "0.1.0"
+edition = "2027"
+[toolchain]
+makoto = "0.1.0"
+[library]
+modules = ["literal_admission"]
+[dependencies]
+ivm_abi = { path = "../ivm_abi" }
+iroha_primitives = { path = "../iroha_primitives" }
+byteorder = { path = "../byteorder" }

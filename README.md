@@ -1,0 +1,22 @@
+# IVM artifact literal admission for Makoto
+
+This Apache-2.0 Kamotsu library implements the indexed-literal stage of Hyperledger Iroha’s Rust `ivm_artifact_admission` crate. A caller selects an Iroha Virtual Machine profile from authenticated execution context and supplies the original immutable artifact. For a deployable contract, the caller first decodes the typed `CNTR` interface and supplies its end offset. For a generic program, the caller supplies its fixed-header length.
+
+`literal_admission::check(profile, image, used, after_interface, out)` checks that the selected profile, fixed header, section order, supplied offset, executable word boundaries, and 1 MiB program image ceiling agree. It validates the optional `LTLB` section in place. It writes the directory and executable coordinates to `out` only on `Checked`.
+
+The directory carries at most 65,536 strictly ordered descriptors. Every byte in the literal data region belongs to one descriptor. Scalar literals occupy exactly eight bytes. Pointer literals require the exact nominal type, version, big-endian length, marked Iroha payload digest and a type allowed by the selected host profile. Integer, decimal and quantity literals also pass strict nominal V1 frame validation. Blob and NoritoBytes payloads carry opaque bytes. Every `LDLIT` and `LDI64` must select an in-range descriptor of the corresponding kind.
+
+`UnsupportedPayload` identifies a recognized and permitted pointer whose structured decoder is still outstanding. A protocol caller must defer local processing in that case. Whole-contract admission also requires canonical `CNTR` decoding, syscall and opcode checks, control-flow and call-graph analysis, access policy checks and manifest derivation. `Checked` covers the literal stage only. TODO: port the remaining typed pointer decoders and whole-contract admission policies.
+
+## Conformance
+
+The Rust oracle invokes `verify_contract_artifact_for_profile` on the original Kotodama tuple-return contract and its mutations, alongside the stock `LiteralDirectory`, pointer codec and nominal numeric decoders. It also checks genuine contracts with structured literals, raw programs under separately selected profiles and the maximum 1 MiB literal image. The checked native driver compares accepted coordinates and rejects invalid bindings and bytes.
+
+Use artifacts from the same Rust build and compiler. The three original `.to` programs come from the Iroha checkout.
+
+```sh
+kamotsu test --native
+python3 conformance/compare.py --kamotsu "$KAMOTSU" --iroha "$IROHA" \
+  --ivm-artifact-admission-rlib "$ADMISSION_RLIB" --ivm-abi-rlib "$ABI_RLIB" \
+  --iroha-primitives-rlib "$PRIMITIVES_RLIB" --norito-rlib "$NORITO_RLIB"
+```

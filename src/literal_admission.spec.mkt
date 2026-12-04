@@ -1,0 +1,32 @@
+use program_header::Profile;
+
+/// Local outcome of the production literal-table stage.
+pub enum LiteralStatus {
+    Checked,
+    InvalidHeader,
+    InvalidSections,
+    InvalidDirectory,
+    InvalidPayload,
+    InvalidReference,
+    UnsupportedPayload,
+    InvalidCodeLength,
+}
+
+/// Coordinates filled after every literal and indexed load passes.
+#[derive(Copy)]
+pub struct Section {
+    pub count: usize,
+    pub data_start: usize,
+    pub data_end: usize,
+    pub code_start: usize,
+}
+
+/// The caller supplies the end of its typed CNTR decode, or the fixed-header end for a raw program.
+/// Returned coordinates describe only the original immutable image.
+pub fn check(
+    profile: Profile,
+    image: &[u8],
+    used: usize,
+    after_interface: usize,
+    out: &mut Section,
+) -> LiteralStatus;
