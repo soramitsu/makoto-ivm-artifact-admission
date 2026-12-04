@@ -1,0 +1,40 @@
+use program_header::Status;
+use program_header::Metadata;
+use program_header::Header;
+use byteorder::Endian;
+use program_header::Profile;
+use payload::Layout;
+use payload::Span;
+
+/// Admission for the single public, zero-argument, unit-result Kotoage contract surface.
+pub enum Binding {
+    Accepted,
+    BadImage,
+    BadHash,
+    BadManifest,
+    BadSignature,
+    Unsupported,
+    UnknownSelector,
+}
+
+#[derive(Copy)]
+pub struct Selected {
+    pub after_interface: usize,
+    pub cycles: u64,
+}
+
+/// Authenticate the complete .to image against a registered Iroha hash and the selected signer's
+/// canonical Ed25519 manifest. The caller owns both ledger identities and permission to invoke.
+/// Store the selected original interface coordinates only after every check succeeds.
+pub fn select(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+) -> Binding;

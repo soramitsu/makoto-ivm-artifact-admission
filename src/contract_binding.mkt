@@ -1,0 +1,485 @@
+#[derive(Copy)]
+struct Fields {
+    start: [usize; 14],
+    end: [usize; 14],
+}
+
+fn fields(data: &[u8], at: usize, end: usize, count: usize) -> Option<Fields> {
+    if count > 14 || at > end || end > data.len() {
+        return None;
+    }
+    let mut items = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut pos = at;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let child = match payload::read_field(&data, pos, end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        items.start[i] = child.start;
+        items.end[i] = child.end;
+        pos = child.end;
+        i += 1;
+    }
+    if pos != end {
+        return None;
+    }
+    Some(items)
+}
+
+fn same(a: &[u8], at: usize, end: usize, b: &[u8], bt: usize, bend: usize) -> bool {
+    if at > end || end > a.len() || bt > bend || bend > b.len() || end - at != bend - bt {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < end - at
+        decreases end - at - i
+    {
+        if a[at + i] != b[bt + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn equals(data: &[u8], row: &Fields, index: usize, expected: &[u8]) -> bool {
+    same(&data, row.start[index], row.end[index], &expected, 0, expected.len())
+}
+
+fn frame_at(data: &[u8], first: usize, end: usize, schema: &[u8; 16]) -> bool {
+    if first > end || end > data.len() || end - first < 40 {
+        return false;
+    }
+    let magic = b"NRT0";
+    if !same(&data, first, first + 4, &magic, 0, 4)
+        || data[first + 4] != 0
+        || data[first + 5] != 0
+        || data[first + 22] != 0
+        || data[first + 39] != 2
+        || !same(&data, first + 6, first + 22, &schema, 0, 16) {
+        return false;
+    }
+    let payload_size = byteorder::read_uint(&data, first + 23, end, 8, Endian::Little);
+    let stored = byteorder::read_uint(&data, first + 31, end, 8, Endian::Little);
+    let observed = frame::extend_crc_range(0, &data, first + 40, end);
+    payload_size == Some((end - first - 40) as u64) && stored == observed
+}
+
+fn single(data: &[u8], row: &Fields, index: usize) -> Option<Span> {
+    let a = row.start[index];
+    let e = row.end[index];
+    if e - a < 8 || byteorder::read_uint(&data, a, e, 8, Endian::Little) != Some(1) {
+        return None;
+    }
+    let body = match payload::read_field(&data, a + 8, e, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if body.end != e {
+        return None;
+    }
+    Some(body)
+}
+
+fn present(data: &[u8], row: &Fields, index: usize) -> Option<Span> {
+    let a = row.start[index];
+    let e = row.end[index];
+    if e <= a || data[a] != 1 {
+        return None;
+    }
+    let body = match payload::read_field(&data, a + 1, e, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if body.end != e {
+        return None;
+    }
+    Some(body)
+}
+
+fn projected(
+    image: &[u8],
+    cntr: &Fields,
+    field: usize,
+    manifest: &[u8],
+    signed: &Fields,
+    index: usize,
+) -> bool {
+    let v = match present(&manifest, &signed, index) {
+        Some(w) => w,
+        None => {
+            return false;
+        }
+    };
+    same(&image, cntr.start[field], cntr.end[field], &manifest, v.start, v.end)
+}
+
+fn string_span(data: &[u8], row: &Fields, index: usize) -> Option<Span> {
+    let v = match payload::read_field(&data, row.start[index], row.end[index], Layout::Compact) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    if v.end != row.end[index] || v.start == v.end || !payload::valid_utf8(&data, v.start, v.end) {
+        return None;
+    }
+    Some(v)
+}
+
+// Frozen baseline source declaration policy from iroha_data_model and kotodama_surface.
+// Exact delimited spellings keep reserved prefixes distinct from whole reserved names.
+fn listed(data: &[u8], value: Span, names: &[u8]) -> bool {
+    let mut at: usize = 0;
+    let mut i: usize = 0;
+    while i < names.len()
+        decreases names.len() - i
+    {
+        if names[i] == 124 {
+            if same(&data, value.start, value.end, &names, at, i) {
+                return true;
+            }
+            at = i + 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn identifier(data: &[u8], string: Span, entrypoint: bool) -> bool {
+    if string.start >= string.end || string.end > data.len() {
+        return false;
+    }
+    let special1 = b"hajimari";
+    let special2 = b"kaizen";
+    if entrypoint
+        && (same(&data, string.start, string.end, &special1, 0, 8)
+            || same(&data, string.start, string.end, &special2, 0, 6)) {
+        return true;
+    }
+    let link = b"__kotodama_link_";
+    if string.end - string.start >= link.len()
+        && same(&data, string.start, string.start + link.len(), &link, 0, link.len()) {
+        return false;
+    }
+    let common = b"AccountId|AccountView|Amount|AssetDefinitionId|AssetDefinitionView|AssetId|AssetUidHoldingQuote|AssetView|AxtAnchoredSpendV1|AxtDescriptor|DataSpaceId|DomainId|DomainView|Json|List|ListError|Mintable|Name|NftId|NftView|NumericError|NumericSpec|Option|PendingAction|ProofBlob|QueryPage|Result|Secret|SignatureScheme|SoracloudRequest|SoracloudResponse|StateCursor|StateMap|StatePage|__kotodama_decimal_div_round|__kotodama_decimal_mul_div_round|__kotodama_decimal_to_int_round|__kotodama_decimal_to_int_trunc|__kotodama_list_contains|__kotodama_list_enumerate|__kotodama_list_get|__kotodama_list_len|__kotodama_list_pop|__kotodama_list_push|__kotodama_list_set|__kotodama_list_take|__kotodama_list_try_push|__kotodama_list_try_set|__kotodama_option_ok_or|__kotodama_quantity_div_round|__kotodama_quantity_mul_div_round|__kotodama_quantity_ratio_round|__kotodama_result_or_err|__kotodama_state_page|__kotodama_state_take|as|authorize|bool|break|bytes|const|continue|decimal|else|emit|enum|error|event|export|false|fn|for|hajimari|if|import|in|include|int|kaizen|kotoage|let|match|module|permission|quantity|return|seiyaku|state|state_map_get|string|struct|trigger|true|var|view|";
+    let types = b"Amount|Decimal|Fixed|FixedPoint|Int|Integer|Quantity|amount|f32|f64|float|i128|i16|i32|i64|i8|isize|money|num|number|u128|u16|u32|u64|u8|usize|";
+    let function = b"require|";
+    if listed(&data, string, &common)
+        || (entrypoint && listed(&data, string, &function))
+        || (!entrypoint && listed(&data, string, &types)) {
+        return false;
+    }
+    let mut i = string.start;
+    while i < string.end
+        decreases string.end - i
+    {
+        let c = data[i];
+        if !((c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || c == 95
+            || (i > string.start && c >= 48 && c <= 57)) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn unit_entry(image: &[u8], row: &Fields) -> bool {
+    let empty = [0u8; 8];
+    let none = [0u8];
+    let unit_label = [1u8, 3, 2, 40, 41];
+    // Some(ReturnSchema) with one Unit node. Kotoage and Anyone both have ordinal zero.
+    let unit_schema = [1u8, 14, 13, 1, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0];
+    let ordinal = [0u8; 4];
+    let complete = [1u8, 1, 1];
+    equals(&image, &row, 1, &ordinal)
+        && equals(&image, &row, 2, &empty)
+        && equals(&image, &row, 3, &none)
+        && equals(&image, &row, 4, &unit_label)
+        && equals(&image, &row, 5, &unit_schema)
+        && equals(&image, &row, 6, &ordinal)
+        && equals(&image, &row, 7, &empty)
+        && equals(&image, &row, 8, &empty)
+        && equals(&image, &row, 9, &complete)
+        && equals(&image, &row, 10, &empty)
+        && equals(&image, &row, 11, &empty)
+        && equals(&image, &row, 12, &empty)
+}
+
+fn unit_callable(image: &[u8], row: &Fields) -> bool {
+    let pc = [0u8; 8];
+    let bytes = [0u8; 4];
+    // Compact CallSchemaV1 CS1: no argument words and one Unit result word.
+    let args = [67u8, 83, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let results = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6];
+    equals(&image, &row, 0, &pc)
+        && equals(&image, &row, 1, &bytes)
+        && equals(&image, &row, 2, &args)
+        && equals(&image, &row, 3, &results)
+}
+
+fn selected(
+    image: &[u8],
+    end: usize,
+    manifest: &[u8],
+    msize: usize,
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Binding {
+    let cntr = match fields(&image, 97, end, 14) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    let signed = match fields(&manifest, 40, msize, 14) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    let model = match present(&manifest, &signed, 1) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    if !same(&manifest, model.start, model.end, &registered, 0, 32) {
+        return Binding::BadManifest;
+    }
+    let abi = program_header::abi_hash(Profile::BaselineAbiV1);
+    if !equals(&image, &cntr, 2, &abi)
+        || !projected(&image, &cntr, 2, &manifest, &signed, 2)
+        || !projected(&image, &cntr, 0, &manifest, &signed, 0)
+        || !projected(&image, &cntr, 1, &manifest, &signed, 3)
+        || !projected(&image, &cntr, 3, &manifest, &signed, 4) {
+        return Binding::BadManifest;
+    }
+    let name = match string_span(&image, &cntr, 0) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    let compiler = string_span(&image, &cntr, 1);
+    if !identifier(&image, name, false)
+        || (match compiler {
+            None => true,
+            Some(v) => false,
+        }) {
+        return Binding::BadImage;
+    }
+    let empty = [0u8; 8];
+    let none = [0u8];
+    if !equals(&image, &cntr, 3, &empty)
+        || !equals(&image, &cntr, 4, &none)
+        || !equals(&image, &cntr, 5, &empty)
+        || !equals(&image, &cntr, 6, &empty)
+        || !equals(&image, &cntr, 7, &empty)
+        || !equals(&image, &cntr, 10, &empty)
+        || !equals(&image, &cntr, 11, &empty)
+        || !equals(&image, &cntr, 12, &empty)
+        || !equals(&image, &cntr, 13, &empty) {
+        return Binding::Unsupported;
+    }
+    if !equals(&manifest, &signed, 5, &none)
+        || !equals(&manifest, &signed, 6, &empty)
+        || !equals(&manifest, &signed, 7, &empty)
+        || !projected(&image, &cntr, 10, &manifest, &signed, 9)
+        || !equals(&manifest, &signed, 10, &none)
+        || !equals(&manifest, &signed, 11, &empty)
+        || !equals(&manifest, &signed, 12, &none)
+        || !equals(&manifest, &signed, 13, &none) {
+        return Binding::BadManifest;
+    }
+    let ep = match single(&image, &cntr, 8) {
+        Some(v) => v,
+        None => {
+            return Binding::Unsupported;
+        }
+    };
+    let callable = match single(&image, &cntr, 9) {
+        Some(v) => v,
+        None => {
+            return Binding::Unsupported;
+        }
+    };
+    let entry = match fields(&image, ep.start, ep.end, 13) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    let frame = match fields(&image, callable.start, callable.end, 4) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    if !unit_entry(&image, &entry) || !unit_callable(&image, &frame) {
+        return Binding::Unsupported;
+    }
+    let names = match present(&manifest, &signed, 8) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    if names.end - names.start < 8
+        || byteorder::read_uint(&manifest, names.start, names.end, 8, Endian::Little) != Some(1) {
+        return Binding::BadManifest;
+    }
+    let mapped = match payload::read_field(&manifest, names.start + 8, names.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    // Manifest entrypoints omit only the embedded entry_pc field and its length.
+    if mapped.end != names.end
+        || !same(&manifest, mapped.start, mapped.end, &image, ep.start, entry.end[11]) {
+        return Binding::BadManifest;
+    }
+    let label = match string_span(&image, &entry, 0) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    if !identifier(&image, label, true) {
+        return Binding::BadImage;
+    }
+    if !same(&image, label.start, label.end, &selector, 0, selector_size) {
+        return Binding::UnknownSelector;
+    }
+    Binding::Accepted
+}
+
+pub fn select(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+) -> Binding {
+    let mut header = Header {
+        metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
+        header_len: 0,
+        vector_length: 0,
+        declares_contract: false,
+    };
+    let h = program_header::inspect(Profile::BaselineAbiV1, &image, used, &mut header);
+    if h != Status::Valid || !header.declares_contract || used < 97 || header.metadata.cycles == 0 {
+        return Binding::BadImage;
+    }
+    if header.metadata.mode != 0 || header.vector_length != 0 {
+        return Binding::Unsupported;
+    }
+    let span = match byteorder::read_uint(&image, 53, used, 4, Endian::Little) {
+        Some(n) => n,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    if span > (used - 57) as u64 || span < 40 {
+        return Binding::BadImage;
+    }
+    let end = 57 + span as usize;
+    let iface = [
+        0x42u8,
+        0x78,
+        0xc4,
+        0x14,
+        0x19,
+        0x7d,
+        0x68,
+        0xd9,
+        0xcb,
+        0xb2,
+        0xda,
+        0xde,
+        0xa7,
+        0x40,
+        0x23,
+        0x87,
+    ];
+    let schema = [
+        0xb4u8,
+        0xbb,
+        0x42,
+        0x54,
+        0x0d,
+        0x44,
+        0xc4,
+        0x68,
+        0xed,
+        0x44,
+        0xd5,
+        0xf9,
+        0x4c,
+        0x59,
+        0xb0,
+        0x07,
+    ];
+    if !frame_at(&image, 57, end, &iface) {
+        return Binding::BadImage;
+    }
+    if !frame_at(&manifest, 0, signed_bytes, &schema) {
+        return Binding::BadManifest;
+    }
+    let domain = b"iroha:ivm:contract-artifact:v1\0";
+    let mut digest = blake2::start();
+    let prefix = blake2::update(&mut digest, &domain, 0, domain.len());
+    let image_ok = blake2::update(&mut digest, &image, 0, used);
+    let mut actual = blake2::finish(&digest);
+    actual[31] |= 1;
+    if !prefix || !image_ok || !same(&actual, 0, 32, &registered, 0, 32) {
+        return Binding::BadHash;
+    }
+    let status = selected(
+        &image,
+        end,
+        &manifest,
+        signed_bytes,
+        &registered,
+        &selector,
+        selector_size,
+    );
+    if status != Binding::Accepted {
+        return status;
+    }
+    if !ed25519_dalek::verify_prime_order_prefix(&signer, &signature, &manifest, signed_bytes) {
+        return Binding::BadSignature;
+    }
+    out.after_interface = end;
+    out.cycles = header.metadata.cycles;
+    Binding::Accepted
+}
+
+#[test]
+fn selected_source_names_obey_their_own_namespaces() {
+    let name = b"amount";
+    let bounds = Span { start: 0, end: 6 };
+    let ty = identifier(&name, bounds, false);
+    let value = identifier(&name, bounds, true);
+    let keyword = b"return";
+    let reserved = identifier(&keyword, bounds, true);
+    assert !ty && value && !reserved;
+}

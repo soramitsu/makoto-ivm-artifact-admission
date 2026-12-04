@@ -22,3 +22,7 @@ python3 conformance/compare.py --kamotsu "$KAMOTSU" --iroha "$IROHA" \
   --ivm-artifact-admission-rlib "$ADMISSION_RLIB" --ivm-abi-rlib "$ABI_RLIB" \
   --iroha-primitives-rlib "$PRIMITIVES_RLIB" --norito-rlib "$NORITO_RLIB"
 ```
+
+## Signed baseline Unit entry
+
+`contract_binding::select` checks the compact original CNTR interface and signed contract manifest for one public Kotoage entry with no arguments, one Unit result and complete empty access hints. Supply the registered artifact hash, the admitted Ed25519 signer, signature and selected name separately from the untrusted image and manifest. The binding hashes the entire .to artifact with the Iroha contract domain, checks the signed header, interface projection, profile and exact selector, then verifies the signature over the original manifest. Successful selection gives the interface end and declared cycle limit. Bytecode execution and transaction permissions belong to the caller. The public [IVM conformance harness](https://github.com/soramitsu/makoto-ivm/tree/main/conformance) exercises this binding through the protected contract entry.
