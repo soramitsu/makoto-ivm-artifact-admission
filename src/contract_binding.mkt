@@ -195,21 +195,101 @@ fn identifier(data: &[u8], string: Span, entrypoint: bool) -> bool {
     true
 }
 
+// Rust String::trim treats Unicode White_Space scalars as blank. Strings have already
+// passed UTF-8 validation, so these are the complete multibyte whitespace spellings.
+fn nonblank_reason(data: &[u8], start: usize, end: usize) -> bool {
+    let mut at = start;
+    while at < end
+        decreases end - at
+    {
+        let c = data[at];
+        if (c >= 9 && c <= 13) || c == 32 {
+            at += 1;
+        } else if end - at >= 2 && c == 0xc2 && (data[at + 1] == 0x85 || data[at + 1] == 0xa0) {
+            at += 2;
+        } else if end - at >= 3
+            && ((c == 0xe1 && data[at + 1] == 0x9a && data[at + 2] == 0x80)
+                || (c == 0xe2
+                    && data[at + 1] == 0x80
+                    && ((data[at + 2] >= 0x80 && data[at + 2] <= 0x8a)
+                        || data[at + 2] == 0xa8
+                        || data[at + 2] == 0xa9
+                        || data[at + 2] == 0xaf))
+                || (c == 0xe2 && data[at + 1] == 0x81 && data[at + 2] == 0x9f)
+                || (c == 0xe3 && data[at + 1] == 0x80 && data[at + 2] == 0x80)) {
+            at += 3;
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+fn access_claim(image: &[u8], row: &Fields, flexible: bool) -> Option<bool> {
+    let empty = [0u8; 8];
+    let complete = [1u8, 1, 1];
+    if equals(&image, &row, 9, &complete) {
+        if equals(&image, &row, 10, &empty) {
+            return Some(true);
+        }
+        return None;
+    }
+    let absent = [0u8];
+    let incomplete = [1u8, 1, 0];
+    if !flexible || (!equals(&image, &row, 9, &absent) && !equals(&image, &row, 9, &incomplete)) {
+        return None;
+    }
+    let start = row.start[10];
+    let end = row.end[10];
+    let count = match byteorder::read_uint(&image, start, end, 8, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if count > (end - start - 8) as u64 || (count == 0 && equals(&image, &row, 9, &incomplete)) {
+        return None;
+    }
+    let mut at = start + 8;
+    let mut i = 0u64;
+    while i < count
+        decreases count - i
+    {
+        let item = match payload::read_field(&image, at, end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let text = match payload::read_field(&image, item.start, item.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if text.end != item.end
+            || !payload::valid_utf8(&image, text.start, text.end)
+            || !nonblank_reason(&image, text.start, text.end) {
+            return None;
+        }
+        at = item.end;
+        i += 1;
+    }
+    if at == end { Some(false) } else { None }
+}
+
 fn unit_result_entry(image: &[u8], row: &Fields) -> bool {
     let empty = [0u8; 8];
     let unit_label = [1u8, 3, 2, 40, 41];
     // Some(ReturnSchema) with one Unit node. Kotoage and Anyone both have ordinal zero.
     let unit_schema = [1u8, 14, 13, 1, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0];
     let ordinal = [0u8; 4];
-    let complete = [1u8, 1, 1];
     equals(&image, &row, 1, &ordinal)
         && equals(&image, &row, 4, &unit_label)
         && equals(&image, &row, 5, &unit_schema)
         && equals(&image, &row, 6, &ordinal)
         && equals(&image, &row, 7, &empty)
         && equals(&image, &row, 8, &empty)
-        && equals(&image, &row, 9, &complete)
-        && equals(&image, &row, 10, &empty)
         && equals(&image, &row, 11, &empty)
         && equals(&image, &row, 12, &empty)
 }
@@ -357,6 +437,8 @@ fn selected(
     typed: bool,
     arguments: &mut Arguments,
     root_frame: &mut RootFrame,
+    flexible: bool,
+    complete_empty: &mut bool,
 ) -> Binding {
     let cntr = match fields(&image, 97, end, 14) {
         Some(v) => v,
@@ -506,6 +588,13 @@ fn selected(
     if !same(&image, label.start, label.end, &selector, 0, selector_size) {
         return Binding::UnknownSelector;
     }
+    let claim = match access_claim(&image, &entry, flexible) {
+        Some(v) => v,
+        None => {
+            return Binding::Unsupported;
+        }
+    };
+    complete_empty = claim;
     root_frame.bytes = size as u32;
     Binding::Accepted
 }
@@ -524,6 +613,81 @@ pub fn select_root(
     typed: bool,
     arguments: &mut Arguments,
     root_frame: &mut RootFrame,
+) -> Binding {
+    let mut complete = true;
+    bind_root(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+        &mut out,
+        typed,
+        &mut arguments,
+        &mut root_frame,
+        false,
+        &mut complete,
+    )
+}
+
+pub fn select_root_with_access(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+    typed: bool,
+    arguments: &mut Arguments,
+    root_frame: &mut RootFrame,
+    complete_empty: &mut bool,
+) -> Binding {
+    // access_claim models Rust's absent and explicitly incomplete hints (nonblank reasons),
+    // but no differential comparison covers them yet, so only complete empty hints are admitted.
+    // TODO: compare absent/incomplete hint artifacts with the Rust admission policy, then pass true.
+    bind_root(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+        &mut out,
+        typed,
+        &mut arguments,
+        &mut root_frame,
+        false,
+        &mut complete_empty,
+    )
+}
+
+fn bind_root(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+    typed: bool,
+    arguments: &mut Arguments,
+    root_frame: &mut RootFrame,
+    flexible: bool,
+    complete_empty: &mut bool,
 ) -> Binding {
     let mut header = Header {
         metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
@@ -601,6 +765,7 @@ pub fn select_root(
     }
     let mut parsed = Arguments { start: 0, end: 0, words: 0 };
     let mut frame = RootFrame { bytes: 0 };
+    let mut claim = true;
     let status = selected(
         &image,
         end,
@@ -612,6 +777,8 @@ pub fn select_root(
         typed,
         &mut parsed,
         &mut frame,
+        flexible,
+        &mut claim,
     );
     if status != Binding::Accepted {
         return status;
@@ -624,6 +791,7 @@ pub fn select_root(
     arguments.words = parsed.words;
     root_frame.bytes = frame.bytes;
     out.after_interface = end;
+    complete_empty = claim;
     out.cycles = header.metadata.cycles;
     Binding::Accepted
 }

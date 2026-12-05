@@ -85,3 +85,23 @@ pub fn select_root(
     arguments: &mut Arguments,
     root_frame: &mut RootFrame,
 ) -> Binding;
+
+/// Authenticate an entry with an empty key catalog and report whether its signed access hints
+/// are complete and empty, publishing the claim only on success. Only complete empty hints are
+/// admitted until absent and explicitly incomplete hints are compared with Rust.
+pub fn select_root_with_access(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+    typed: bool,
+    arguments: &mut Arguments,
+    root_frame: &mut RootFrame,
+    complete_empty: &mut bool,
+) -> Binding;
