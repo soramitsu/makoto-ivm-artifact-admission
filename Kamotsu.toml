@@ -5,7 +5,7 @@ edition = "2027"
 [toolchain]
 makoto = "0.1.0"
 [library]
-modules = ["literal_admission", "contract_binding"]
+modules = ["literal_admission", "authority_account", "contract_binding"]
 [dependencies]
 ivm_abi = { path = "../ivm_abi" }
 iroha_primitives = { path = "../iroha_primitives" }
@@ -13,3 +13,5 @@ byteorder = { path = "../byteorder" }
 norito = { path = "../norito" }
 blake2 = { path = "../blake2" }
 ed25519_dalek = { path = "../ed25519_dalek" }
+iroha_model_base = { path = "../iroha_model_base" }
+curve25519_dalek = { path = "../curve25519_dalek" }

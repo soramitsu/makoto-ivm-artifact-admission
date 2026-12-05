@@ -1,3 +1,4 @@
+use payload::Layout;
 use byteorder::Endian;
 use pointer_abi::Kind;
 use program_header::Header;
@@ -96,6 +97,7 @@ fn position(image: &[u8], start: usize, s: Section, index: usize) -> Option<usiz
     Some(start + relative as usize)
 }
 fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> LiteralStatus {
+    if kind == Kind::AccountId { return account_payload(&image, start, end); }
     let numeric = match kind {
         Kind::Int => NumericKind::Integer,
         Kind::Decimal => NumericKind::Decimal,
@@ -283,4 +285,46 @@ fn standalone_layout_requires_the_fixed_header_and_no_contract_interface() {
     image[49] = 67; image[50] = 78; image[51] = 84; image[52] = 82;
     let contract = generic_directory(profile, &image, 57, 49, &mut s);
     assert contract == LiteralStatus::InvalidSections && s.code_start == 49;
+}
+
+fn account_payload(image: &[u8], start: usize, end: usize) -> LiteralStatus {
+    if end > image.len() || start > end || end - start < 40 { return LiteralStatus::InvalidPayload; }
+    // The other controllers are left to their respective typed decoders.
+    if end - start != 119 { return LiteralStatus::UnsupportedPayload; }
+    let mut original = [0u8; 119];
+    let mut i: usize = 0;
+    while i < 119 decreases 119 - i {
+        original[i] = image[start + i];
+        i += 1;
+    }
+    let tag = authority_account::schema();
+    let frame = match frame::open_frame(&original, 119, &tag, 1) {
+        Some(v) => v,
+        None => { return LiteralStatus::InvalidPayload; }
+    };
+    if frame.layout != Layout::Compact || frame.start != 40 { return LiteralStatus::InvalidPayload; }
+    let controller = match payload::read_tag(&original, 40, 119, Layout::Compact) { Some(v) => v, None => { return LiteralStatus::InvalidPayload; } };
+    if controller.value != 0 { return LiteralStatus::UnsupportedPayload; }
+    let key = match peer_id::ed25519_key(&original, controller.next, 119) {
+        Some(v) => v, None => { return LiteralStatus::UnsupportedPayload; }
+    };
+    if key == [0u8; 32] { return LiteralStatus::InvalidPayload; }
+    let valid = edwards::is_prime_order_key(&key);
+    if !valid { return LiteralStatus::InvalidPayload; }
+    let mut canonical = [0u8; 119];
+    let written = authority_account::encode(key, &mut canonical);
+    if written == Some(119) && canonical == original { LiteralStatus::Checked } else { LiteralStatus::InvalidPayload }
+}
+
+#[test]
+fn account_literal_checks_the_canonical_header_and_rejects_the_zero_key() {
+    let key: [u8; 32] = [0x59,0x7c,0xc9,0x82,0x91,0x53,0xd5,0x4f,0x64,0x3a,0x20,0x01,0x76,0xc1,0x45,0xbb,0x79,0xe2,0x6c,0x3f,0xde,0xc8,0x68,0x28,0x3f,0x56,0x0a,0xd3,0xaf,0x31,0xd3,0x18];
+    let mut original = [0u8; 119];
+    let n = authority_account::encode(key, &mut original);
+    assert n == Some(119);
+    original[40] ^= 1;
+    let bad_crc = account_payload(&original, 0, 119);
+    let rewritten = authority_account::encode([0u8; 32], &mut original);
+    let low_order = account_payload(&original, 0, 119);
+    assert bad_crc == LiteralStatus::InvalidPayload && rewritten == Some(119) && low_order == LiteralStatus::InvalidPayload;
 }

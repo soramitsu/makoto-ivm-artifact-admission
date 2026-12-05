@@ -10,6 +10,8 @@ The directory carries at most 65,536 strictly ordered descriptors. Every byte in
 
 The standalone IVM loader calls `generic_directory` on the original fixed-header image. It authenticates each complete envelope and validates scalar widths. The generic Rust loader accepts opaque nominal payloads. After checking generic syscall policy, the caller invokes `references` to match every indexed opcode to its descriptor kind. Deployed contracts continue to use `check` for their typed payload rules.
 
+The typed literal stage accepts a compact `AccountId` with a single Ed25519 controller after checking the canonical typed frame, controller bytes and prime-order point. `authority_account::encode` constructs that same frame from an authenticated 32-byte public key. Other controller layouts can return `UnsupportedPayload`.
+
 ## Conformance
 
 The Rust oracle invokes `verify_contract_artifact_for_profile` on the original Kotodama tuple-return contract and its mutations, alongside the stock `LiteralDirectory`, pointer codec and nominal numeric decoders. It also checks genuine contracts with structured literals, raw programs under separately selected profiles and the maximum 1 MiB literal image. The checked native driver compares accepted coordinates and rejects invalid bindings and bytes.
@@ -20,7 +22,8 @@ Use artifacts from the same Rust build and compiler. The three original `.to` pr
 kamotsu test --native
 python3 conformance/compare.py --kamotsu "$KAMOTSU" --iroha "$IROHA" \
   --ivm-artifact-admission-rlib "$ADMISSION_RLIB" --ivm-abi-rlib "$ABI_RLIB" \
-  --iroha-primitives-rlib "$PRIMITIVES_RLIB" --norito-rlib "$NORITO_RLIB"
+  --iroha-primitives-rlib "$PRIMITIVES_RLIB" --norito-rlib "$NORITO_RLIB" \
+  --iroha-data-model-rlib "$DATA_MODEL_RLIB"
 ```
 
 ## Signed baseline Unit entry

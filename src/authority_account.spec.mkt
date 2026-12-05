@@ -1,0 +1,8 @@
+use payload::Layout;
+
+
+/// Type fingerprint of the canonical domainless AccountId.
+pub fn schema() -> [u8; 16];
+
+/// Write the canonical typed frame of a Single Ed25519 AccountId.
+pub fn encode(key: [u8; 32], out: &mut [u8]) -> Option<usize>;

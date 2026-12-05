@@ -97,6 +97,15 @@ impl Cases {
                     ValidatedLiteral::Pointer {
                         type_id, payload, ..
                     } => match type_id {
+                        PointerType::AccountId if payload.len() == 119 => {
+                            norito::decode_canonical_for_admission::<
+                                iroha_data_model::account::AccountId,
+                            >(
+                                payload,
+                                ivm_abi::codec::canonical_norito_decode_limits(payload.len()),
+                            )
+                            .is_ok()
+                        }
                         PointerType::Int => IntValueV1::decode_frame(payload).is_ok(),
                         PointerType::Decimal => DecimalValueV1::decode_frame(payload).is_ok(),
                         PointerType::Quantity => QuantityValueV1::decode_frame(payload).is_ok(),
@@ -272,6 +281,46 @@ fn main() {
                 true,
             );
         }
+    }
+    // The signed caller captured by the four-validator comparison is public.
+    let key: iroha_data_model::PublicKey =
+        "ed0120597CC9829153D54F643A200176C145BB79E26C3FDEC868283F560AD3AF31D318"
+            .parse()
+            .unwrap();
+    let account = iroha_data_model::account::AccountId::new(key);
+    let original = norito::encode_canonical(&account).unwrap();
+    assert_eq!(original.len(), 119);
+    let mut account_frames = vec![original.clone()];
+    for at in [6, 31, 39, 118] {
+        let mut changed = original.clone();
+        changed[at] ^= 1;
+        account_frames.push(changed);
+    }
+    for raw in [
+        [0u8; 32],
+        {
+            let mut identity = [0u8; 32];
+            identity[0] = 1;
+            identity
+        },
+        [255u8; 32],
+    ] {
+        let mut changed = original.clone();
+        for (i, byte) in raw.into_iter().enumerate() {
+            changed[40 + 16 + 2 * i] = byte;
+        }
+        let checksum = norito::core::hardware_crc64(&changed[40..]);
+        changed[31..39].copy_from_slice(&checksum.to_le_bytes());
+        account_frames.push(changed);
+    }
+    for frame in account_frames {
+        items[index].1 = encode_tlv(PointerType::AccountId, &frame).unwrap();
+        c.add(
+            baseline,
+            prefix.len(),
+            &table(prefix, parsed.header_len, &items, code),
+            true,
+        );
     }
     for ty in [PointerType::Blob, PointerType::NoritoBytes] {
         for n in [0, 1, 63, 1024] {
