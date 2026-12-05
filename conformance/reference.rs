@@ -1,4 +1,5 @@
 //! Produce literal-stage cases from the stock Rust artifact verifier and pointer/numeric codecs.
+use iroha_model_base::topology::DataSpaceId;
 use iroha_primitives::numeric_abi::{
     DECIMAL_SCHEMA_HASH_V1, DecimalValueV1, INT_SCHEMA_HASH_V1, IntValueV1,
     QUANTITY_SCHEMA_HASH_V1, QuantityValueV1,
@@ -84,6 +85,7 @@ impl Cases {
         let parsed = ProgramMetadata::parse_for_profile(b, p);
         let mut coords = None;
         let mut local = false;
+        let mut invalid_payload = false;
         if let Ok(h) = parsed {
             let real_after = h.literal_section.map_or(h.code_offset, |x| x.start);
             if real_after == after
@@ -107,6 +109,13 @@ impl Cases {
                             .is_ok()
                         }
                         PointerType::Int => IntValueV1::decode_frame(payload).is_ok(),
+                        PointerType::DataSpaceId => {
+                            norito::decode_canonical_for_admission::<DataSpaceId>(
+                                payload,
+                                ivm_abi::codec::canonical_norito_decode_limits(payload.len()),
+                            )
+                            .is_ok()
+                        }
                         PointerType::Decimal => DecimalValueV1::decode_frame(payload).is_ok(),
                         PointerType::Quantity => QuantityValueV1::decode_frame(payload).is_ok(),
                         PointerType::Blob | PointerType::NoritoBytes => true,
@@ -116,6 +125,7 @@ impl Cases {
                         }
                     },
                 });
+                invalid_payload = !good_payloads;
                 let good_code = b[h.code_offset..].chunks_exact(4).all(|x| {
                     let word = u32::from_le_bytes(x.try_into().unwrap());
                     use ivm_abi::instruction::wide::{self, memory};
@@ -155,6 +165,7 @@ impl Cases {
                 self.checked += 1;
                 1
             }
+            None if invalid_payload => 4,
             None => 2,
         };
         let id = if p == IvmProfileId::BASELINE_ABI_V1 {
@@ -282,6 +293,54 @@ fn main() {
             );
         }
     }
+    let before = (c.total, c.checked);
+    let mut dataspace_cases = Vec::new();
+    for value in [
+        0,
+        1,
+        127,
+        128,
+        u32::MAX as u64,
+        1 << 32,
+        0x0807060504030201,
+        u64::MAX,
+    ] {
+        dataspace_cases.push(norito::encode_canonical(&DataSpaceId::new(value)).unwrap());
+    }
+    let original = dataspace_cases.last().unwrap().clone();
+    for at in 0..original.len() {
+        let mut changed = original.clone();
+        changed[at] ^= 1;
+        dataspace_cases.push(changed);
+        dataspace_cases.push(original[..at].to_vec());
+    }
+    let mut extra = original.clone();
+    extra.push(0);
+    dataspace_cases.push(extra);
+    // Repair the payload CRC so rejection tests the field framing independently.
+    for width in [0, 7, 9, 0x88] {
+        let mut changed = original.clone();
+        changed[40] = width;
+        let checksum = norito::core::hardware_crc64(&changed[40..]);
+        changed[31..39].copy_from_slice(&checksum.to_le_bytes());
+        dataspace_cases.push(changed);
+    }
+    for wire in dataspace_cases {
+        items[index].1 = encode_tlv(PointerType::DataSpaceId, &wire).unwrap();
+        c.add(
+            baseline,
+            prefix.len(),
+            &table(prefix, parsed.header_len, &items, code),
+            true,
+        );
+    }
+    let count = c.total - before.0;
+    let accepted = c.checked - before.1;
+    assert_eq!(accepted, 8);
+    eprintln!(
+        "{count} DataSpaceId whole-artifact cases ({accepted} accepted, {} rejected)",
+        count - accepted
+    );
     // The signed caller captured by the four-validator comparison is public.
     let key: iroha_data_model::PublicKey =
         "ed0120597CC9829153D54F643A200176C145BB79E26C3FDEC868283F560AD3AF31D318"

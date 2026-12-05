@@ -1,6 +1,5 @@
 use payload::Layout;
 
-
 /// Type fingerprint of the canonical domainless AccountId.
 pub fn schema() -> [u8; 16];
 

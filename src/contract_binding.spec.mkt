@@ -62,3 +62,26 @@ pub fn select_arguments(
     out: &mut Selected,
     arguments: &mut Arguments,
 ) -> Binding;
+
+/// Stack extent authenticated by the selected root callable.
+#[derive(Copy)]
+pub struct RootFrame {
+    pub bytes: u32,
+}
+
+/// Return the admitted root frame and argument descriptor together with its signed image coordinates.
+pub fn select_root(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+    typed: bool,
+    arguments: &mut Arguments,
+    root_frame: &mut RootFrame,
+) -> Binding;

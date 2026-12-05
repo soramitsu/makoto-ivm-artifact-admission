@@ -1,11 +1,13 @@
 pub fn schema() -> [u8; 16] {
-    [0x60,0xe8,0x14,0x73,0xae,0xd0,0xa1,0x27,0x6f,0x1c,0x57,0x76,0xd0,0xf6,0x9c,0x38]
+    [0x60, 0xe8, 0x14, 0x73, 0xae, 0xd0, 0xa1, 0x27, 0x6f, 0x1c, 0x57, 0x76, 0xd0, 0xf6, 0x9c, 0x38]
 }
 pub fn encode(key: [u8; 32], out: &mut [u8]) -> Option<usize> {
     // AccountController::Single has a zero u32 tag followed by the canonical PublicKey.
     let mut bare = [0u8; 79];
     let encoded = peer_id::write_ed25519(&mut bare, 4, &key);
-    if encoded != Some(79) { return None; }
+    if encoded != Some(79) {
+        return None;
+    }
     let tag = schema();
     frame::write_frame(&mut out, &tag, Layout::Compact, 1, &bare, 79)
 }

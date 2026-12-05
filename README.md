@@ -14,6 +14,8 @@ The typed literal stage accepts a compact `AccountId` with a single Ed25519 cont
 
 ## Conformance
 
+Typed `DataSpaceId` literals use the canonical compact Norito encoding of one unsigned 64-bit identifier. Admission checks the nominal schema, frame checksum and exact eight-byte field, including the universal identifier zero.
+
 The Rust oracle invokes `verify_contract_artifact_for_profile` on the original Kotodama tuple-return contract and its mutations, alongside the stock `LiteralDirectory`, pointer codec and nominal numeric decoders. It also checks genuine contracts with structured literals, raw programs under separately selected profiles and the maximum 1 MiB literal image. The checked native driver compares accepted coordinates and rejects invalid bindings and bytes.
 
 Use artifacts from the same Rust build and compiler. The three original `.to` programs come from the Iroha checkout.

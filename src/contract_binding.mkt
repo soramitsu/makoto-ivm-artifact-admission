@@ -216,12 +216,9 @@ fn unit_result_entry(image: &[u8], row: &Fields) -> bool {
 
 fn unit_result_callable(image: &[u8], row: &Fields) -> bool {
     let pc = [0u8; 8];
-    let bytes = [0u8; 4];
     // Compact CallSchemaV1 CS1: no argument words and one Unit result word.
     let results = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6];
-    equals(&image, &row, 0, &pc)
-        && equals(&image, &row, 1, &bytes)
-        && equals(&image, &row, 3, &results)
+    equals(&image, &row, 0, &pc) && equals(&image, &row, 3, &results)
 }
 
 // Check the source names against both original descriptor sequences and the exact CS1
@@ -359,6 +356,7 @@ fn selected(
     selector_size: usize,
     typed: bool,
     arguments: &mut Arguments,
+    root_frame: &mut RootFrame,
 ) -> Binding {
     let cntr = match fields(&image, 97, end, 14) {
         Some(v) => v,
@@ -450,6 +448,17 @@ fn selected(
             return Binding::BadImage;
         }
     };
+    let first = frame.start[1];
+    let last = frame.end[1];
+    let size = match byteorder::read_uint(&image, first, last, 4, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    if last - first != 4 || size > 4194304 || size % 16 != 0 {
+        return Binding::BadImage;
+    }
     if !unit_result_entry(&image, &entry) || !unit_result_callable(&image, &frame) {
         return Binding::Unsupported;
     }
@@ -497,10 +506,11 @@ fn selected(
     if !same(&image, label.start, label.end, &selector, 0, selector_size) {
         return Binding::UnknownSelector;
     }
+    root_frame.bytes = size as u32;
     Binding::Accepted
 }
 
-fn authenticate(
+pub fn select_root(
     image: &[u8],
     used: usize,
     manifest: &[u8],
@@ -513,6 +523,7 @@ fn authenticate(
     out: &mut Selected,
     typed: bool,
     arguments: &mut Arguments,
+    root_frame: &mut RootFrame,
 ) -> Binding {
     let mut header = Header {
         metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
@@ -589,6 +600,7 @@ fn authenticate(
         return Binding::BadHash;
     }
     let mut parsed = Arguments { start: 0, end: 0, words: 0 };
+    let mut frame = RootFrame { bytes: 0 };
     let status = selected(
         &image,
         end,
@@ -599,6 +611,7 @@ fn authenticate(
         selector_size,
         typed,
         &mut parsed,
+        &mut frame,
     );
     if status != Binding::Accepted {
         return status;
@@ -609,6 +622,7 @@ fn authenticate(
     arguments.start = parsed.start;
     arguments.end = parsed.end;
     arguments.words = parsed.words;
+    root_frame.bytes = frame.bytes;
     out.after_interface = end;
     out.cycles = header.metadata.cycles;
     Binding::Accepted
@@ -638,7 +652,8 @@ pub fn select(
     out: &mut Selected,
 ) -> Binding {
     let mut arguments = Arguments { start: 0, end: 0, words: 0 };
-    authenticate(
+    let mut frame = RootFrame { bytes: 0 };
+    select_root(
         &image,
         used,
         &manifest,
@@ -651,6 +666,7 @@ pub fn select(
         &mut out,
         false,
         &mut arguments,
+        &mut frame,
     )
 }
 pub fn select_arguments(
@@ -666,7 +682,8 @@ pub fn select_arguments(
     out: &mut Selected,
     arguments: &mut Arguments,
 ) -> Binding {
-    authenticate(
+    let mut frame = RootFrame { bytes: 0 };
+    select_root(
         &image,
         used,
         &manifest,
@@ -679,6 +696,7 @@ pub fn select_arguments(
         &mut out,
         true,
         &mut arguments,
+        &mut frame,
     )
 }
 

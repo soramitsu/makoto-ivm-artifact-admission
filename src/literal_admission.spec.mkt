@@ -23,6 +23,8 @@ pub struct Section {
 
 /// The caller supplies the end of its typed CNTR decode, or the fixed-header end for a raw program.
 /// Returned coordinates describe only the original immutable image.
+/// DataSpaceId requires its canonical 49-byte compact Norito frame. Its nine-byte body is
+/// one length byte equal to eight followed by the full little-endian u64 data-space identifier.
 pub fn check(
     profile: Profile,
     image: &[u8],
@@ -35,7 +37,11 @@ pub fn check(
 /// This authenticates nominal TLV framing and digest, or the scalar width, over the original bytes.
 /// The generic Rust loader accepts an opaque nominal payload. Deployable contracts use check().
 pub fn generic_directory(
-    profile: Profile, image: &[u8], used: usize, header_len: usize, out: &mut Section,
+    profile: Profile,
+    image: &[u8],
+    used: usize,
+    header_len: usize,
+    out: &mut Section,
 ) -> LiteralStatus;
 
 /// Check every indexed opcode after the loader's syscall admission, including words following HALT.

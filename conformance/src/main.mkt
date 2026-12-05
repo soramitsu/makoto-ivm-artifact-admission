@@ -82,6 +82,8 @@ fn compare(image: &mut [u8]) -> u8
                 original
                     && status != LiteralStatus::Checked
                     && status != LiteralStatus::UnsupportedPayload
+            } else if cmd == 4 {
+                original && status == LiteralStatus::InvalidPayload
             } else {
                 original && status == LiteralStatus::UnsupportedPayload
             }
