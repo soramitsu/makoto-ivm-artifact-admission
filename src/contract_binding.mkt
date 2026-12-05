@@ -195,17 +195,14 @@ fn identifier(data: &[u8], string: Span, entrypoint: bool) -> bool {
     true
 }
 
-fn unit_entry(image: &[u8], row: &Fields) -> bool {
+fn unit_result_entry(image: &[u8], row: &Fields) -> bool {
     let empty = [0u8; 8];
-    let none = [0u8];
     let unit_label = [1u8, 3, 2, 40, 41];
     // Some(ReturnSchema) with one Unit node. Kotoage and Anyone both have ordinal zero.
     let unit_schema = [1u8, 14, 13, 1, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0];
     let ordinal = [0u8; 4];
     let complete = [1u8, 1, 1];
     equals(&image, &row, 1, &ordinal)
-        && equals(&image, &row, 2, &empty)
-        && equals(&image, &row, 3, &none)
         && equals(&image, &row, 4, &unit_label)
         && equals(&image, &row, 5, &unit_schema)
         && equals(&image, &row, 6, &ordinal)
@@ -217,16 +214,139 @@ fn unit_entry(image: &[u8], row: &Fields) -> bool {
         && equals(&image, &row, 12, &empty)
 }
 
-fn unit_callable(image: &[u8], row: &Fields) -> bool {
+fn unit_result_callable(image: &[u8], row: &Fields) -> bool {
     let pc = [0u8; 8];
     let bytes = [0u8; 4];
     // Compact CallSchemaV1 CS1: no argument words and one Unit result word.
-    let args = [67u8, 83, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let results = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6];
     equals(&image, &row, 0, &pc)
         && equals(&image, &row, 1, &bytes)
-        && equals(&image, &row, 2, &args)
         && equals(&image, &row, 3, &results)
+}
+
+// Check the source names against both original descriptor sequences and the exact CS1
+// callable type. The compact CALL record uses two bytes (Leaf, Bool) for each field.
+fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Arguments) -> bool {
+    let schema = match present(&image, &entry, 3) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if schema.end - schema.start > 2048 {
+        return false;
+    }
+    let members = match payload::read_field(&image, schema.start, schema.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if members.end != schema.end || members.end - members.start < 8 {
+        return false;
+    }
+    let count = match byteorder::read_uint(&image, members.start, members.end, 8, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let params = entry.start[2];
+    let pend = entry.end[2];
+    if count == 0
+        || count > 16
+        || byteorder::read_uint(&image, params, pend, 8, Endian::Little) != Some(count) {
+        return false;
+    }
+    let c = call.start[2];
+    let end = call.end[2];
+    let magic = [67u8, 83, 49, 0];
+    if end - c != 12 + 2 * (count as usize)
+        || !same(&image, c, c + 4, &magic, 0, 4)
+        || byteorder::read_uint(&image, c + 4, end, 8, Endian::Little) != Some(count) {
+        return false;
+    }
+    let kind = [18u8, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 3, 0, 0, 0];
+    let boolean = [4u8, 98, 111, 111, 108];
+    let mut param = params + 8;
+    let mut field = members.start + 8;
+    let mut starts = [0usize; 16];
+    let mut ends = [0usize; 16];
+    let mut i: usize = 0;
+    while i < count as usize
+        decreases count as usize - i
+    {
+        if image[c + 12 + 2 * i] != 5 || image[c + 13 + 2 * i] != 3 {
+            return false;
+        }
+        let src = match payload::read_field(&image, param, pend, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let typ = match payload::read_field(&image, field, members.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let source = match fields(&image, src.start, src.end, 2) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let declared = match fields(&image, typ.start, typ.end, 2) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if !equals(&image, &source, 1, &boolean)
+            || !equals(&image, &declared, 1, &kind)
+            || !same(
+                &image,
+                source.start[0],
+                source.end[0],
+                &image,
+                declared.start[0],
+                declared.end[0],
+            ) {
+            return false;
+        }
+        let name = match string_span(&image, &source, 0) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        // Use the common source declaration subset and bound the local name workspace.
+        if name.end - name.start > 64 || !identifier(&image, name, false) {
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < i
+            decreases i - j
+        {
+            if same(&image, starts[j], ends[j], &image, name.start, name.end) {
+                return false;
+            }
+            j += 1;
+        }
+        starts[i] = name.start;
+        ends[i] = name.end;
+        param = src.end;
+        field = typ.end;
+        i += 1;
+    }
+    if param != pend || field != members.end {
+        return false;
+    }
+    out.start = schema.start;
+    out.end = schema.end;
+    out.words = count as usize;
+    true
 }
 
 fn selected(
@@ -237,6 +357,8 @@ fn selected(
     registered: &[u8; 32],
     selector: &[u8],
     selector_size: usize,
+    typed: bool,
+    arguments: &mut Arguments,
 ) -> Binding {
     let cntr = match fields(&image, 97, end, 14) {
         Some(v) => v,
@@ -328,7 +450,18 @@ fn selected(
             return Binding::BadImage;
         }
     };
-    if !unit_entry(&image, &entry) || !unit_callable(&image, &frame) {
+    if !unit_result_entry(&image, &entry) || !unit_result_callable(&image, &frame) {
+        return Binding::Unsupported;
+    }
+    let empty_call = [67u8, 83, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    if typed {
+        let ok = bool_arguments(&image, &entry, &frame, &mut arguments);
+        if !ok {
+            return Binding::Unsupported;
+        }
+    } else if !equals(&image, &entry, 2, &empty)
+        || !equals(&image, &entry, 3, &none)
+        || !equals(&image, &frame, 2, &empty_call) {
         return Binding::Unsupported;
     }
     let names = match present(&manifest, &signed, 8) {
@@ -367,7 +500,7 @@ fn selected(
     Binding::Accepted
 }
 
-pub fn select(
+fn authenticate(
     image: &[u8],
     used: usize,
     manifest: &[u8],
@@ -378,6 +511,8 @@ pub fn select(
     selector: &[u8],
     selector_size: usize,
     out: &mut Selected,
+    typed: bool,
+    arguments: &mut Arguments,
 ) -> Binding {
     let mut header = Header {
         metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
@@ -453,6 +588,7 @@ pub fn select(
     if !prefix || !image_ok || !same(&actual, 0, 32, &registered, 0, 32) {
         return Binding::BadHash;
     }
+    let mut parsed = Arguments { start: 0, end: 0, words: 0 };
     let status = selected(
         &image,
         end,
@@ -461,6 +597,8 @@ pub fn select(
         &registered,
         &selector,
         selector_size,
+        typed,
+        &mut parsed,
     );
     if status != Binding::Accepted {
         return status;
@@ -468,6 +606,9 @@ pub fn select(
     if !ed25519_dalek::verify_prime_order_prefix(&signer, &signature, &manifest, signed_bytes) {
         return Binding::BadSignature;
     }
+    arguments.start = parsed.start;
+    arguments.end = parsed.end;
+    arguments.words = parsed.words;
     out.after_interface = end;
     out.cycles = header.metadata.cycles;
     Binding::Accepted
@@ -482,4 +623,203 @@ fn selected_source_names_obey_their_own_namespaces() {
     let keyword = b"return";
     let reserved = identifier(&keyword, bounds, true);
     assert !ty && value && !reserved;
+}
+
+pub fn select(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+) -> Binding {
+    let mut arguments = Arguments { start: 0, end: 0, words: 0 };
+    authenticate(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+        &mut out,
+        false,
+        &mut arguments,
+    )
+}
+pub fn select_arguments(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+    arguments: &mut Arguments,
+) -> Binding {
+    authenticate(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+        &mut out,
+        true,
+        &mut arguments,
+    )
+}
+
+#[test]
+fn boolean_shape_binds_both_names_and_the_call_schema_before_publishing_coordinates() {
+    // Original compact fields from a Rust-verified Kotoage entry with two public Boolean parameters.
+    let mut bytes = [
+        2u8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        12,
+        5,
+        4,
+        102,
+        108,
+        97,
+        103,
+        5,
+        4,
+        98,
+        111,
+        111,
+        108,
+        13,
+        6,
+        5,
+        114,
+        101,
+        97,
+        100,
+        121,
+        5,
+        4,
+        98,
+        111,
+        111,
+        108,
+        1,
+        64,
+        63,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        26,
+        5,
+        4,
+        102,
+        108,
+        97,
+        103,
+        19,
+        18,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        9,
+        5,
+        0,
+        0,
+        0,
+        4,
+        3,
+        0,
+        0,
+        0,
+        27,
+        6,
+        5,
+        114,
+        101,
+        97,
+        100,
+        121,
+        19,
+        18,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        9,
+        5,
+        0,
+        0,
+        0,
+        4,
+        3,
+        0,
+        0,
+        0,
+        67,
+        83,
+        49,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        5,
+        3,
+        5,
+        3,
+    ];
+    let mut entry = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut call = Fields { start: [0usize; 14], end: [0usize; 14] };
+    entry.start[2] = 0;
+    entry.end[2] = 35;
+    entry.start[3] = 35;
+    entry.end[3] = 101;
+    call.start[2] = 101;
+    call.end[2] = bytes.len();
+    let mut out = Arguments { start: 0, end: 0, words: 0 };
+    let accepted = bool_arguments(&bytes, &entry, &call, &mut out);
+    assert accepted && out.words == 2 && out.start < out.end;
+    let last = bytes.len() - 1;
+    bytes[last] = 2;
+    let wrong_callable = bool_arguments(&bytes, &entry, &call, &mut out);
+    bytes[last] = 3;
+    bytes[11] = 98;
+    let renamed = bool_arguments(&bytes, &entry, &call, &mut out);
+    assert !wrong_callable && !renamed;
 }

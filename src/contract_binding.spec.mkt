@@ -6,7 +6,7 @@ use program_header::Profile;
 use payload::Layout;
 use payload::Span;
 
-/// Admission for the single public, zero-argument, unit-result Kotoage contract surface.
+/// Admission for a bounded, public Unit-result Kotoage contract entry.
 pub enum Binding {
     Accepted,
     BadImage,
@@ -37,4 +37,28 @@ pub fn select(
     selector: &[u8],
     selector_size: usize,
     out: &mut Selected,
+) -> Binding;
+
+/// Original embedded schema coordinates and the exact number of public Boolean table words.
+#[derive(Copy)]
+pub struct Arguments {
+    pub start: usize,
+    pub end: usize,
+    pub words: usize,
+}
+
+/// Authenticate an entry carrying one to sixteen distinctly named Boolean fields in declaration order.
+/// Parameters, compact call schema, original embedded schema and signed manifest must agree.
+pub fn select_arguments(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+    out: &mut Selected,
+    arguments: &mut Arguments,
 ) -> Binding;
