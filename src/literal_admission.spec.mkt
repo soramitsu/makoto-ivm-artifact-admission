@@ -47,3 +47,15 @@ pub fn generic_directory(
 /// Check every indexed opcode after the loader's syscall admission, including words following HALT.
 /// The directory must have been validated against the same original immutable image.
 pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section) -> bool;
+
+/// Validate the canonical Single Ed25519 AccountId frame in [start,end). Return its key
+/// only on Checked. Other controller layouts require the invocation owner's decoder.
+pub fn single_account(
+    image: &[u8],
+    start: usize,
+    end: usize,
+    decoded: &mut [u8; 32],
+) -> LiteralStatus;
+
+/// Validate an original DataSpaceId frame, including its schema, compact layout and checksum.
+pub fn dataspace_payload(image: &[u8], start: usize, end: usize) -> LiteralStatus;

@@ -123,7 +123,7 @@ fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> Literal
         LiteralStatus::InvalidPayload
     }
 }
-fn dataspace_payload(image: &[u8], start: usize, end: usize) -> LiteralStatus {
+pub fn dataspace_payload(image: &[u8], start: usize, end: usize) -> LiteralStatus {
     if start > end || end > image.len() || end - start != 49 {
         return LiteralStatus::InvalidPayload;
     }
@@ -363,6 +363,16 @@ fn standalone_layout_requires_the_fixed_header_and_no_contract_interface() {
 }
 
 fn account_payload(image: &[u8], start: usize, end: usize) -> LiteralStatus {
+    let mut key = [0u8; 32];
+    single_account(&image, start, end, &mut key)
+}
+
+pub fn single_account(
+    image: &[u8],
+    start: usize,
+    end: usize,
+    decoded: &mut [u8; 32],
+) -> LiteralStatus {
     if end > image.len() || start > end || end - start < 40 {
         return LiteralStatus::InvalidPayload;
     }
@@ -413,6 +423,7 @@ fn account_payload(image: &[u8], start: usize, end: usize) -> LiteralStatus {
     let mut canonical = [0u8; 119];
     let written = authority_account::encode(key, &mut canonical);
     if written == Some(119) && canonical == original {
+        decoded = key;
         LiteralStatus::Checked
     } else {
         LiteralStatus::InvalidPayload
