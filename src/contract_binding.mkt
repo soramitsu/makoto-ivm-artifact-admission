@@ -195,6 +195,207 @@ fn identifier(data: &[u8], string: Span, entrypoint: bool) -> bool {
     true
 }
 
+// The embedded state type is a one-node graph. The manifest projects the
+// canonical source spelling, including the distinct unit discriminant.
+fn scalar_type(tag: u8, manifest: &[u8], ty: Span) -> bool {
+    match tag {
+        0 => {
+            let text = b"int";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        1 => {
+            let text = b"decimal";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        2 => {
+            let text = b"quantity";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        3 => {
+            let text = b"bool";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        4 => {
+            let text = b"string";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        5 => {
+            let text = b"bytes";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        6 => {
+            let text = b"DataSpaceId";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        7 => {
+            let text = b"AccountId";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        8 => {
+            let text = b"AssetDefinitionId";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        9 => {
+            let text = b"AssetId";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        10 => {
+            let text = b"NftId";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        11 => {
+            let text = b"DomainId";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        12 => {
+            let text = b"Name";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        13 => {
+            let text = b"Json";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        20 => {
+            let text = b"()";
+            same(&manifest, ty.start, ty.end, &text, 0, text.len())
+        },
+        _ => false,
+    }
+}
+fn scalar_field(image: &[u8], cntr: &Fields) -> Option<Fields> {
+    let slot = match single(&image, &cntr, 10) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let parts = match fields(&image, slot.start, slot.end, 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ty = parts.start[1];
+    if parts.end[1] - ty != 9
+        || byteorder::read_uint(&image, ty, parts.end[1], 8, Endian::Little) != Some(1) {
+        return None;
+    }
+    Some(parts)
+}
+pub fn scalar_name(image: &[u8], after_interface: usize) -> Option<Span> {
+    let cntr = match fields(&image, 97, after_interface, 14) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let scalar = match scalar_field(&image, &cntr) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    string_span(&image, &scalar, 0)
+}
+fn scalar_projection(
+    image: &[u8],
+    cntr: &Fields,
+    entry: &Fields,
+    manifest: &[u8],
+    signed: &Fields,
+) -> Binding {
+    let empty = [0u8; 8];
+    if equals(&image, &cntr, 10, &empty) {
+        if !equals(&image, &entry, 7, &empty) {
+            return Binding::Unsupported;
+        }
+        if !projected(&image, &cntr, 10, &manifest, &signed, 9) {
+            return Binding::BadManifest;
+        }
+        return Binding::Accepted;
+    }
+    let scalar = match scalar_field(&image, &cntr) {
+        Some(v) => v,
+        None => {
+            return Binding::Unsupported;
+        }
+    };
+    let name = match string_span(&image, &scalar, 0) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    if !identifier(&image, name, false) {
+        return Binding::BadImage;
+    }
+    let raw = match present(&manifest, &signed, 9) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    if byteorder::read_uint(&manifest, raw.start, raw.end, 8, Endian::Little) != Some(1) {
+        return Binding::BadManifest;
+    }
+    let row = match payload::read_field(&manifest, raw.start + 8, raw.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    if row.end != raw.end {
+        return Binding::BadManifest;
+    }
+    let projected = match fields(&manifest, row.start, row.end, 2) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    let spelling = match string_span(&manifest, &projected, 1) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    if !same(
+        &manifest,
+        projected.start[0],
+        projected.end[0],
+        &image,
+        scalar.start[0],
+        scalar.end[0],
+    )
+        || !scalar_type(image[scalar.start[1] + 8], &manifest, spelling) {
+        return Binding::BadManifest;
+    }
+    let hint = match single(&image, &entry, 7) {
+        Some(v) => v,
+        None => {
+            return Binding::Unsupported;
+        }
+    };
+    let text = match payload::read_string(&image, hint.start, hint.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    if text.end != hint.end {
+        return Binding::BadImage;
+    }
+    let prefix = b"state:";
+    let wildcard = b"*";
+    if same(&image, text.start, text.end, &wildcard, 0, 1)
+        || (text.end - text.start >= 6
+            && same(&image, text.start, text.start + 6, &prefix, 0, 6)
+            && same(&image, text.start + 6, text.end, &image, name.start, name.end)) {
+        return Binding::Accepted;
+    }
+    Binding::Unsupported
+}
+
 fn unit_result_entry(image: &[u8], row: &Fields) -> bool {
     let empty = [0u8; 8];
     let unit_label = [1u8, 3, 2, 40, 41];
@@ -206,7 +407,6 @@ fn unit_result_entry(image: &[u8], row: &Fields) -> bool {
         && equals(&image, &row, 4, &unit_label)
         && equals(&image, &row, 5, &unit_schema)
         && equals(&image, &row, 6, &ordinal)
-        && equals(&image, &row, 7, &empty)
         && equals(&image, &row, 8, &empty)
         && equals(&image, &row, 9, &complete)
         && equals(&image, &row, 10, &empty)
@@ -410,7 +610,6 @@ fn selected(
         || !equals(&image, &cntr, 5, &empty)
         || !equals(&image, &cntr, 6, &empty)
         || !equals(&image, &cntr, 7, &empty)
-        || !equals(&image, &cntr, 10, &empty)
         || !equals(&image, &cntr, 11, &empty)
         || !equals(&image, &cntr, 12, &empty)
         || !equals(&image, &cntr, 13, &empty) {
@@ -419,7 +618,6 @@ fn selected(
     if !equals(&manifest, &signed, 5, &none)
         || !equals(&manifest, &signed, 6, &empty)
         || !equals(&manifest, &signed, 7, &empty)
-        || !projected(&image, &cntr, 10, &manifest, &signed, 9)
         || !equals(&manifest, &signed, 10, &none)
         || !equals(&manifest, &signed, 11, &empty)
         || !equals(&manifest, &signed, 12, &none)
@@ -450,6 +648,10 @@ fn selected(
             return Binding::BadImage;
         }
     };
+    let projection = scalar_projection(&image, &cntr, &entry, &manifest, &signed);
+    if projection != Binding::Accepted {
+        return projection;
+    }
     if !unit_result_entry(&image, &entry) || !unit_result_callable(&image, &frame) {
         return Binding::Unsupported;
     }

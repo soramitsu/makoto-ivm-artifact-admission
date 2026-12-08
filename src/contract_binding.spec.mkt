@@ -62,3 +62,9 @@ pub fn select_arguments(
     out: &mut Selected,
     arguments: &mut Arguments,
 ) -> Binding;
+
+/// After select or select_arguments succeeds on the same image, recover the single
+/// scalar state name if declared. Selection compares its one-node CNTR type to the
+/// signed manifest spelling and checks a complete state:<name> or wildcard read hint.
+/// Empty state declarations continue to require a complete empty access set.
+pub fn scalar_name(image: &[u8], after_interface: usize) -> Option<Span>;
