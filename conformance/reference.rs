@@ -106,6 +106,9 @@ impl Cases {
                             )
                             .is_ok()
                         }
+                        PointerType::Name => ivm_abi::codec::decode_canonical_norito::<
+                            iroha_model_base::name::Name,
+                        >(payload).is_ok(),
                         PointerType::Int => IntValueV1::decode_frame(payload).is_ok(),
                         PointerType::Decimal => DecimalValueV1::decode_frame(payload).is_ok(),
                         PointerType::Quantity => QuantityValueV1::decode_frame(payload).is_ok(),
@@ -280,6 +283,19 @@ fn main() {
                 &table(prefix, parsed.header_len, &items, code),
                 true,
             );
+        }
+    }
+    let sample = "預金".parse::<iroha_model_base::name::Name>().unwrap();
+    let nominal = ivm_abi::codec::encode_canonical_norito(&sample).unwrap();
+    for text in ["balance", "預金", "e\u{301}", "has space", &"x".repeat(255), &"x".repeat(256)] {
+        let mut frame = ivm_abi::codec::encode_canonical_norito(&text.to_owned()).unwrap();
+        frame[6..22].copy_from_slice(&nominal[6..22]);
+        for mutation in [None, Some(6), Some(31), Some(39)] {
+            let mut probe = frame.clone();
+            if let Some(offset) = mutation { probe[offset] ^= 1; }
+            items[index].1 = encode_tlv(PointerType::Name, &probe).unwrap();
+            let image = table(prefix, parsed.header_len, &items, code);
+            c.add(baseline, prefix.len(), &image, true);
         }
     }
     // The signed caller captured by the four-validator comparison is public.

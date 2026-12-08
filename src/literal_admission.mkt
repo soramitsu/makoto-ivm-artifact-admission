@@ -97,6 +97,24 @@ fn position(image: &[u8], start: usize, s: Section, index: usize) -> Option<usiz
     Some(start + relative as usize)
 }
 fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> LiteralStatus {
+    if kind == Kind::Name {
+        if start > end || end > image.len() || end - start > 297 {
+            return LiteralStatus::InvalidPayload;
+        }
+        let size = end - start;
+        let mut frame = [0u8; 297];
+        let mut i = 0usize;
+        while i < size
+            decreases size - i
+        {
+            frame[i] = image[start + i];
+            i += 1;
+        }
+        if state_path::open_name(&frame, size) == None {
+            return LiteralStatus::InvalidPayload;
+        }
+        return LiteralStatus::Checked;
+    }
     if kind == Kind::AccountId {
         return account_payload(&image, start, end);
     }

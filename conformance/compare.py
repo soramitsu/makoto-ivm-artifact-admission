@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-CRATES = ("ivm_artifact_admission", "ivm_abi", "iroha_primitives", "norito", "iroha_data_model")
+CRATES = ("ivm_artifact_admission", "ivm_abi", "iroha_primitives", "norito", "iroha_data_model", "iroha_model_base")
 FIXTURES = (
     "crates/kotodama_lang/src/samples/tuple_return_demo.to",
     "demo/irohaswap.to",

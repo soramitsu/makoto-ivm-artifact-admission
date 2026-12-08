@@ -22,7 +22,8 @@ pub struct Section {
 }
 
 /// The caller supplies the end of its typed CNTR decode, or the fixed-header end for a raw program.
-/// Returned coordinates describe only the original immutable image.
+/// Returned coordinates describe only the original immutable image. A Name pointer requires a
+/// canonical compact nominal Name frame, including the 255-byte NFC and reserved-character rules.
 pub fn check(
     profile: Profile,
     image: &[u8],
