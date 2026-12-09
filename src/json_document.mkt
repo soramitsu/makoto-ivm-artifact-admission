@@ -1,0 +1,262 @@
+use payload::Layout;
+use byteorder::Endian;
+
+fn nibble(b: u8) -> u8 {
+    if b >= 48 && b <= 57 {
+        return b - 48;
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87;
+    }
+    255
+}
+// A canonical escape represents one ASCII byte. Non-ASCII code points
+// occur literally, so comparison can consume their UTF-8 bytes directly.
+pub fn character(data: &[u8], at: usize, end: usize) -> Option<Character> {
+    if at >= end || data[at] < 32 || data[at] == 34 {
+        return None;
+    }
+    if data[at] != 92 {
+        return Some(Character { value: data[at], next: at + 1 });
+    }
+    if end - at < 2 {
+        return None;
+    }
+    let escape = data[at + 1];
+    if escape == 117 && end - at >= 6 && data[at + 2] == 48 && data[at + 3] == 48 {
+        let a = nibble(data[at + 4]);
+        let b = nibble(data[at + 5]);
+        if a > 1 || b > 15 {
+            return None;
+        }
+        let value = 16 * a + b;
+        if value == 8 || value == 9 || value == 10 || value == 12 || value == 13 {
+            return None;
+        }
+        return Some(Character { value: value, next: at + 6 });
+    }
+    let value = if escape == 34 || escape == 92 {
+        escape
+    } else if escape == 98 {
+        8u8
+    } else if escape == 116 {
+        9u8
+    } else if escape == 110 {
+        10u8
+    } else if escape == 102 {
+        12u8
+    } else if escape == 114 {
+        13u8
+    } else {
+        return None;
+    };
+    Some(Character { value: value, next: at + 2 })
+}
+pub fn string_end(data: &[u8], first: usize, end: usize) -> usize {
+    if first >= end || data[first] != 34 {
+        return 0;
+    }
+    let mut at = first + 1;
+    while at < end
+        decreases end - at
+    {
+        if data[at] == 34 {
+            return at + 1;
+        }
+        let c = match character(&data, at, end) {
+            Some(v) => v,
+            None => {
+                return 0;
+            }
+        };
+        at = c.next;
+    }
+    0
+}
+fn increasing(data: &[u8], left: usize, right: usize, end: usize) -> bool {
+    let mut a = left + 1;
+    let mut b = right + 1;
+    while a < right && b < end
+        decreases right - a
+    {
+        if data[b] == 34 {
+            return false;
+        }
+        if data[a] == 34 {
+            return true;
+        }
+        let x = match character(&data, a, right) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let y = match character(&data, b, end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if x.value != y.value {
+            return x.value < y.value;
+        }
+        a = x.next;
+        b = y.next;
+    }
+    false
+}
+fn literal(data: &[u8], at: usize, end: usize, s: &[u8]) -> usize {
+    if s.len() > end - at {
+        return 0;
+    }
+    let mut i = 0usize;
+    while i < s.len()
+        decreases s.len() - i
+    {
+        if data[at + i] != s[i] {
+            return 0;
+        }
+        i += 1;
+    }
+    at + s.len()
+}
+fn leaf(data: &[u8], first: usize, end: usize) -> usize {
+    let t = b"true";
+    let f = b"false";
+    let n = b"null";
+    let b = data[first];
+    if b == 34 {
+        return string_end(&data, first, end);
+    }
+    if b == 116 {
+        return literal(&data, first, end, &t);
+    }
+    if b == 102 {
+        return literal(&data, first, end, &f);
+    }
+    if b == 110 {
+        return literal(&data, first, end, &n);
+    }
+    let mut at = first;
+    while at < end && data[at] != 44 && data[at] != 93 && data[at] != 125
+        decreases end - at
+    {
+        at += 1;
+    }
+    if json_number::canonical(&data, first, at) { at } else { 0 }
+}
+fn canonical(data: &[u8], first: usize, end: usize) -> bool {
+    if !simdutf8::valid_utf8(&data, first, end) {
+        return false;
+    }
+    let mut close = [0u8; 32];
+    let mut key = [0usize; 32];
+    let mut depth = 0usize;
+    let mut at = first;
+    let mut next = true;
+    // Each iteration consumes a value, an opening delimiter or a closing
+    // delimiter. A comma always requires another member or array value.
+    while at < end
+        decreases end - at
+    {
+        if next {
+            if depth >= 32 {
+                return false;
+            }
+            if depth > 0 && close[depth - 1] == 125 {
+                let after = string_end(&data, at, end);
+                if after == 0 || after >= end || data[after] != 58 {
+                    return false;
+                }
+                let previous = key[depth - 1];
+                if previous != 0 && !increasing(&data, previous, at, end) {
+                    return false;
+                }
+                key[depth - 1] = at;
+                at = after + 1;
+                if at >= end {
+                    return false;
+                }
+            }
+            if data[at] == 91 || data[at] == 123 {
+                let delimiter = if data[at] == 91 { 93u8 } else { 125u8 };
+                at += 1;
+                if at < end && data[at] == delimiter {
+                    at += 1;
+                    next = false;
+                } else {
+                    close[depth] = delimiter;
+                    key[depth] = 0;
+                    depth += 1;
+                }
+            } else {
+                let after = leaf(&data, at, end);
+                if after <= at {
+                    return false;
+                }
+                at = after;
+                next = false;
+            }
+        } else {
+            if depth == 0 {
+                return false;
+            }
+            if data[at] == close[depth - 1] {
+                depth -= 1;
+            } else if data[at] == 44 {
+                next = true;
+            } else {
+                return false;
+            }
+            at += 1;
+        }
+    }
+    depth == 0 && !next
+}
+fn field(data: &[u8], first: usize, end: usize) -> Option<Span> {
+    let span = match payload::read_field(&data, first, end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if span.end != end || (span.start - first > 1 && data[span.start - 1] == 0) {
+        return None;
+    }
+    Some(span)
+}
+pub fn open(data: &[u8], first: usize, end: usize) -> Option<Span> {
+    if first > end || end > data.len() || end - first < 43 || end - first > 1048622 {
+        return None;
+    }
+    let magic = [78u8, 82, 84, 48, 0, 0];
+    let schema = SCHEMA;
+    if literal(&data, first, end, &magic) == 0
+        || literal(&data, first + 6, end, &schema) == 0
+        || data[first + 22] != 0
+        || data[first + 39] != 2 {
+        return None;
+    }
+    if byteorder::read_uint(&data, first + 23, end, 8, Endian::Little)
+        != Some((end - first - 40) as u64)
+        || byteorder::read_uint(&data, first + 31, end, 8, Endian::Little)
+            != frame::extend_crc_range(0, &data, first + 40, end) {
+        return None;
+    }
+    let outer = match field(&data, first + 40, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let text = match field(&data, outer.start, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if end - text.start > 1048576 || !canonical(&data, text.start, end) {
+        return None;
+    }
+    Some(text)
+}

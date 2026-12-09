@@ -106,6 +106,16 @@ impl Cases {
                             )
                             .is_ok()
                         }
+                        PointerType::AssetDefinitionId => {
+                            ivm_abi::codec::decode_canonical_norito::<
+                                iroha_data_model::asset::AssetDefinitionId,
+                            >(payload)
+                            .is_ok()
+                        }
+                        PointerType::Json => ivm_abi::codec::decode_canonical_norito::<
+                            iroha_primitives::json::Json,
+                        >(payload)
+                        .is_ok(),
                         PointerType::Name => ivm_abi::codec::decode_canonical_norito::<
                             iroha_model_base::name::Name,
                         >(payload).is_ok(),
@@ -284,6 +294,59 @@ fn main() {
                 true,
             );
         }
+    }
+    let empty = iroha_primitives::json::Json::from_raw_json("{}".to_owned()).unwrap();
+    let nominal = ivm_abi::codec::encode_canonical_norito(&empty).unwrap();
+    for text in [
+        r#"{"a":[-0.0,0.00001,1e+20],"b":"\u001f"}"#,
+        r#"{"b":1,"a":2}"#,
+        r#"{"a":1,"a":2}"#,
+        r#""\u001F""#,
+        "1e20",
+        "1e+20",
+        "0.10000000000000001",
+        "0.1",
+        " null",
+        "true",
+        &format!("{}{}", "[".repeat(32), "]".repeat(32)),
+        &format!("{}{}", "[".repeat(33), "]".repeat(33)),
+    ] {
+        // Keep the envelope, checksum and both compact lengths valid even
+        // when the spelling itself is refused by the stock JSON decoder.
+        assert!(text.len() < 126);
+        let mut probe = nominal[..40].to_vec();
+        probe.extend([(text.len() + 1) as u8, text.len() as u8]);
+        probe.extend(text.as_bytes());
+        probe[23..31].copy_from_slice(&((text.len() + 2) as u64).to_le_bytes());
+        let crc = norito::core::hardware_crc64(&probe[40..]);
+        probe[31..39].copy_from_slice(&crc.to_le_bytes());
+        items[index].1 = encode_tlv(PointerType::Json, &probe).unwrap();
+        let image = table(prefix, parsed.header_len, &items, code);
+        c.add(baseline, prefix.len(), &image, true);
+    }
+    let asset = iroha_data_model::asset::AssetDefinitionId::parse_address_literal(
+        "6pEP9RjNoZ7beWkT3pLfKoM1dyfi",
+    )
+    .unwrap();
+    let nominal = norito::encode_canonical(&asset).unwrap();
+    for mutation in [
+        None,
+        Some(6),
+        Some(39),
+        Some(40),
+        Some(53),
+        Some(57),
+        Some(71),
+    ] {
+        let mut probe = nominal.clone();
+        if let Some(at) = mutation {
+            probe[at] ^= 0xf0;
+            let crc = norito::core::hardware_crc64(&probe[40..]);
+            probe[31..39].copy_from_slice(&crc.to_le_bytes());
+        }
+        items[index].1 = encode_tlv(PointerType::AssetDefinitionId, &probe).unwrap();
+        let image = table(prefix, parsed.header_len, &items, code);
+        c.add(baseline, prefix.len(), &image, true);
     }
     let sample = "預金".parse::<iroha_model_base::name::Name>().unwrap();
     let nominal = ivm_abi::codec::encode_canonical_norito(&sample).unwrap();

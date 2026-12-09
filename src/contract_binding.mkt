@@ -379,7 +379,8 @@ fn state_projection(
 ) -> Binding {
     let empty = [0u8; 8];
     if equals(&image, &cntr, 10, &empty) {
-        if !equals(&image, &entry, 7, &empty) || !equals(&image, &entry, 8, &empty) {
+        if (!equals(&image, &entry, 7, &empty) && !wildcard_hint(&image, &entry, 7))
+            || (!equals(&image, &entry, 8, &empty) && !wildcard_hint(&image, &entry, 8)) {
             return Binding::Unsupported;
         }
         if !projected(&image, &cntr, 10, &manifest, &signed, 9) {
@@ -567,6 +568,91 @@ fn unit_result_callable(image: &[u8], row: &Fields) -> bool {
         && equals(&image, &row, 3, &results)
 }
 
+pub fn boolean_count(image: &[u8], start: usize, end: usize) -> Option<usize> {
+    let mut names = MemberNames { starts: [0usize; 16], ends: [0usize; 16] };
+    let count = boolean_members(&image, start, end, &mut names);
+    count
+}
+struct MemberNames {
+    starts: [usize; 16],
+    ends: [usize; 16],
+}
+fn boolean_members(
+    image: &[u8],
+    start: usize,
+    end: usize,
+    names: &mut MemberNames,
+) -> Option<usize> {
+    if start > end || end > image.len() || end - start > 2048 {
+        return None;
+    }
+    let members = match payload::read_field(&image, start, end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if members.end != end || members.end - members.start < 8 {
+        return None;
+    }
+    let count = match byteorder::read_uint(&image, members.start, end, 8, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if count == 0 || count > 16 {
+        return None;
+    }
+    let kind = [18u8, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 3, 0, 0, 0];
+    let mut field = members.start + 8;
+    let mut i = 0usize;
+    while i < count as usize
+        decreases count as usize - i
+    {
+        let typ = match payload::read_field(&image, field, end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let declared = match fields(&image, typ.start, typ.end, 2) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !equals(&image, &declared, 1, &kind) {
+            return None;
+        }
+        let name = match string_span(&image, &declared, 0) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if name.end - name.start > 64 || !identifier(&image, name, false) {
+            return None;
+        }
+        let mut j = 0usize;
+        while j < i
+            decreases i - j
+        {
+            if same(&image, names.starts[j], names.ends[j], &image, name.start, name.end) {
+                return None;
+            }
+            j += 1;
+        }
+        names.starts[i] = name.start;
+        names.ends[i] = name.end;
+        field = typ.end;
+        i += 1;
+    }
+    if field != end {
+        return None;
+    }
+    Some(i)
+}
 // Check the source names against both original descriptor sequences and the exact CS1
 // callable type. The compact CALL record uses two bytes (Leaf, Bool) for each field.
 fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Arguments) -> bool {
@@ -576,19 +662,9 @@ fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Argumen
             return false;
         }
     };
-    if schema.end - schema.start > 2048 {
-        return false;
-    }
-    let members = match payload::read_field(&image, schema.start, schema.end, Layout::Compact) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    if members.end != schema.end || members.end - members.start < 8 {
-        return false;
-    }
-    let count = match byteorder::read_uint(&image, members.start, members.end, 8, Endian::Little) {
+    let mut names = MemberNames { starts: [0usize; 16], ends: [0usize; 16] };
+    let opened = boolean_members(&image, schema.start, schema.end, &mut names);
+    let count = match opened {
         Some(v) => v,
         None => {
             return false;
@@ -596,39 +672,25 @@ fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Argumen
     };
     let params = entry.start[2];
     let pend = entry.end[2];
-    if count == 0
-        || count > 16
-        || byteorder::read_uint(&image, params, pend, 8, Endian::Little) != Some(count) {
-        return false;
-    }
     let c = call.start[2];
     let end = call.end[2];
     let magic = [67u8, 83, 49, 0];
-    if end - c != 12 + 2 * (count as usize)
+    if byteorder::read_uint(&image, params, pend, 8, Endian::Little) != Some(count as u64)
+        || end - c != 12 + 2 * count
         || !same(&image, c, c + 4, &magic, 0, 4)
-        || byteorder::read_uint(&image, c + 4, end, 8, Endian::Little) != Some(count) {
+        || byteorder::read_uint(&image, c + 4, end, 8, Endian::Little) != Some(count as u64) {
         return false;
     }
-    let kind = [18u8, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 3, 0, 0, 0];
     let boolean = [4u8, 98, 111, 111, 108];
     let mut param = params + 8;
-    let mut field = members.start + 8;
-    let mut starts = [0usize; 16];
-    let mut ends = [0usize; 16];
-    let mut i: usize = 0;
-    while i < count as usize
-        decreases count as usize - i
+    let mut i = 0usize;
+    while i < count
+        decreases count - i
     {
         if image[c + 12 + 2 * i] != 5 || image[c + 13 + 2 * i] != 3 {
             return false;
         }
         let src = match payload::read_field(&image, param, pend, Layout::Compact) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        let typ = match payload::read_field(&image, field, members.end, Layout::Compact) {
             Some(v) => v,
             None => {
                 return false;
@@ -640,55 +702,25 @@ fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Argumen
                 return false;
             }
         };
-        let declared = match fields(&image, typ.start, typ.end, 2) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        if !equals(&image, &source, 1, &boolean)
-            || !equals(&image, &declared, 1, &kind)
-            || !same(
-                &image,
-                source.start[0],
-                source.end[0],
-                &image,
-                declared.start[0],
-                declared.end[0],
-            ) {
-            return false;
-        }
         let name = match string_span(&image, &source, 0) {
             Some(v) => v,
             None => {
                 return false;
             }
         };
-        // Use the common source declaration subset and bound the local name workspace.
-        if name.end - name.start > 64 || !identifier(&image, name, false) {
+        if !equals(&image, &source, 1, &boolean)
+            || !same(&image, name.start, name.end, &image, names.starts[i], names.ends[i]) {
             return false;
         }
-        let mut j: usize = 0;
-        while j < i
-            decreases i - j
-        {
-            if same(&image, starts[j], ends[j], &image, name.start, name.end) {
-                return false;
-            }
-            j += 1;
-        }
-        starts[i] = name.start;
-        ends[i] = name.end;
         param = src.end;
-        field = typ.end;
         i += 1;
     }
-    if param != pend || field != members.end {
+    if param != pend {
         return false;
     }
     out.start = schema.start;
     out.end = schema.end;
-    out.words = count as usize;
+    out.words = count;
     true
 }
 
@@ -1167,4 +1199,43 @@ fn boolean_shape_binds_both_names_and_the_call_schema_before_publishing_coordina
     bytes[11] = 98;
     let renamed = bool_arguments(&bytes, &entry, &call, &mut out);
     assert !wrong_callable && !renamed;
+}
+
+fn wildcard_hint(image: &[u8], entry: &Fields, field: usize) -> bool {
+    let hint = match single(&image, &entry, field) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let wildcard = b"\x01*";
+    same(&image, hint.start, hint.end, &wildcard, 0, 2)
+}
+fn ledger_access(image: &[u8], after_interface: usize, write: bool) -> bool {
+    let cntr = match fields(&image, 97, after_interface, 14) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ep = match single(&image, &cntr, 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let entry = match fields(&image, ep.start, ep.end, 13) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    wildcard_hint(&image, &entry, 8) || (!write && wildcard_hint(&image, &entry, 7))
+}
+
+pub fn ledger_write(image: &[u8], after_interface: usize) -> bool {
+    ledger_access(&image, after_interface, true)
+}
+pub fn ledger_read(image: &[u8], after_interface: usize) -> bool {
+    ledger_access(&image, after_interface, false)
 }

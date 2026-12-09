@@ -1,0 +1,5 @@
+/// A compact AssetDefinitionId frame contains exactly sixteen one-byte
+/// elements, each preceded by a canonical one-byte length. The decoded
+/// identifier must carry the RFC UUID variant and version four.
+pub fn encode(id: [u8; 16], out: &mut [u8]) -> Option<usize>;
+pub fn decode(data: &[u8], start: usize, end: usize) -> Option<[u8; 16]>;

@@ -1,0 +1,45 @@
+use payload::Layout;
+pub fn encode(id: [u8; 16], out: &mut [u8]) -> Option<usize> {
+    if id[6] >> 4 != 4 || id[8] >> 6 != 2 || out.len() < 72 {
+        return None;
+    }
+    let mut i = 0usize;
+    while i < 16
+        decreases 16 - i
+    {
+        out[40 + 2 * i] = 1;
+        out[41 + 2 * i] = id[i];
+        i += 1;
+    }
+    let name = b"iroha_data_model::asset::id::model::AssetDefinitionId";
+    let schema = sha256::schema_hash(&name);
+    frame::seal_frame(&mut out, &schema, Layout::Compact, 1, 72)
+}
+pub fn decode(data: &[u8], start: usize, end: usize) -> Option<[u8; 16]> {
+    if start > end || end > data.len() || end - start != 72 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    let mut i = 0usize;
+    while i < 16
+        decreases 16 - i
+    {
+        id[i] = data[start + 41 + 2 * i];
+        i += 1;
+    }
+    let mut canonical = [0u8; 72];
+    let used = encode(id, &mut canonical);
+    if used != Some(72) {
+        return None;
+    }
+    i = 0;
+    while i < 72
+        decreases 72 - i
+    {
+        if data[start + i] != canonical[i] {
+            return None;
+        }
+        i += 1;
+    }
+    Some(id)
+}

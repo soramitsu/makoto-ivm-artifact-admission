@@ -100,3 +100,13 @@ pub fn bool_map_type(value: u8) -> [u8; 29];
 /// bytes, Name and Unit. The ledger must bind a record of the same embedded tag.
 pub fn record_type(tag: u8) -> bool;
 pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAccess;
+
+/// On an authenticated single entry, require exactly the global write hint.
+/// A state-only hint cannot authorize a queued ledger instruction.
+pub fn ledger_write(image: &[u8], after_interface: usize) -> bool;
+/// A global write hint covers reads as well as writes.
+pub fn ledger_read(image: &[u8], after_interface: usize) -> bool;
+
+/// Count one to sixteen distinctly named Boolean fields in an original
+/// compact argument schema body. This is also the protected entry shape.
+pub fn boolean_count(image: &[u8], start: usize, end: usize) -> Option<usize>;

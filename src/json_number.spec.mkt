@@ -1,0 +1,4 @@
+/// Validate the exact decimal spelling emitted by the baseline Norito JSON writer.
+/// Integers range from i64::MIN to u128::MAX. Floating tokens use the shortest
+/// round-tripping binary64 decimal, with an explicit decimal point or exponent.
+pub fn canonical(data: &[u8], first: usize, end: usize) -> bool;

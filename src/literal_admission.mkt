@@ -97,6 +97,13 @@ fn position(image: &[u8], start: usize, s: Section, index: usize) -> Option<usiz
     Some(start + relative as usize)
 }
 fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> LiteralStatus {
+    if kind == Kind::Json {
+        return if json_document::open(&image, start, end) == None {
+            LiteralStatus::InvalidPayload
+        } else {
+            LiteralStatus::Checked
+        };
+    }
     if kind == Kind::Name {
         if start > end || end > image.len() || end - start > 297 {
             return LiteralStatus::InvalidPayload;
@@ -114,6 +121,13 @@ fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> Literal
             return LiteralStatus::InvalidPayload;
         }
         return LiteralStatus::Checked;
+    }
+    if kind == Kind::AssetDefinitionId {
+        return if asset_frame::decode(&image, start, end) != None {
+            LiteralStatus::Checked
+        } else {
+            LiteralStatus::InvalidPayload
+        };
     }
     if kind == Kind::AccountId {
         return account_payload(&image, start, end);

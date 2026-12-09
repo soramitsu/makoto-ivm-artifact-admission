@@ -1,0 +1,31 @@
+use payload::Span;
+/// Canonical JSON has compact, whitespace-free UTF-8, strictly increasing
+/// decoded object keys, minimal string escapes, and the exact Norito number
+/// spelling. The root counts as the first of at most 32 nested values.
+pub const SCHEMA: [u8; 16] = [
+    219,
+    64,
+    74,
+    114,
+    140,
+    216,
+    201,
+    63,
+    126,
+    68,
+    168,
+    136,
+    19,
+    63,
+    103,
+    25,
+];
+pub fn open(data: &[u8], first: usize, end: usize) -> Option<Span>;
+
+#[derive(Copy)]
+pub struct Character {
+    pub value: u8,
+    pub next: usize,
+}
+pub fn character(data: &[u8], at: usize, end: usize) -> Option<Character>;
+pub fn string_end(data: &[u8], first: usize, end: usize) -> usize;
