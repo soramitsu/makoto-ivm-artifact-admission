@@ -306,7 +306,7 @@ fn scalar_projection(
 ) -> Binding {
     let empty = [0u8; 8];
     if equals(&image, &cntr, 10, &empty) {
-        if !equals(&image, &entry, 7, &empty) {
+        if !equals(&image, &entry, 7, &empty) || !equals(&image, &entry, 8, &empty) {
             return Binding::Unsupported;
         }
         if !projected(&image, &cntr, 10, &manifest, &signed, 9) {
@@ -370,7 +370,22 @@ fn scalar_projection(
         || !scalar_type(image[scalar.start[1] + 8], &manifest, spelling) {
         return Binding::BadManifest;
     }
-    let hint = match single(&image, &entry, 7) {
+    // Admit the writable profile only when both access lists authorize this
+    // declared scalar. The complete entry is compared to the signed original.
+    if !equals(&image, &entry, 8, &empty) {
+        if image[scalar.start[1] + 8] != 3 {
+            return Binding::Unsupported;
+        }
+        let write = scalar_hint(&image, &entry, 8, name);
+        if write != Binding::Accepted {
+            return write;
+        }
+    }
+    scalar_hint(&image, &entry, 7, name)
+}
+
+fn scalar_hint(image: &[u8], entry: &Fields, field: usize, name: Span) -> Binding {
+    let hint = match single(&image, &entry, field) {
         Some(v) => v,
         None => {
             return Binding::Unsupported;
@@ -396,6 +411,53 @@ fn scalar_projection(
     Binding::Unsupported
 }
 
+pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess {
+    let cntr = match fields(&image, 97, after_interface, 14) {
+        Some(v) => v,
+        None => {
+            return BoolAccess::Unavailable;
+        }
+    };
+    let scalar = match scalar_field(&image, &cntr) {
+        Some(v) => v,
+        None => {
+            return BoolAccess::Unavailable;
+        }
+    };
+    if image[scalar.start[1] + 8] != 3 {
+        return BoolAccess::Unavailable;
+    }
+    let name = match string_span(&image, &scalar, 0) {
+        Some(v) => v,
+        None => {
+            return BoolAccess::Unavailable;
+        }
+    };
+    let ep = match single(&image, &cntr, 8) {
+        Some(v) => v,
+        None => {
+            return BoolAccess::Unavailable;
+        }
+    };
+    let entry = match fields(&image, ep.start, ep.end, 13) {
+        Some(v) => v,
+        None => {
+            return BoolAccess::Unavailable;
+        }
+    };
+    if scalar_hint(&image, &entry, 7, name) != Binding::Accepted {
+        return BoolAccess::Unavailable;
+    }
+    let empty = [0u8; 8];
+    if equals(&image, &entry, 8, &empty) {
+        return BoolAccess::Read;
+    }
+    if scalar_hint(&image, &entry, 8, name) == Binding::Accepted {
+        return BoolAccess::Write;
+    }
+    BoolAccess::Unavailable
+}
+
 fn unit_result_entry(image: &[u8], row: &Fields) -> bool {
     let empty = [0u8; 8];
     let unit_label = [1u8, 3, 2, 40, 41];
@@ -407,7 +469,6 @@ fn unit_result_entry(image: &[u8], row: &Fields) -> bool {
         && equals(&image, &row, 4, &unit_label)
         && equals(&image, &row, 5, &unit_schema)
         && equals(&image, &row, 6, &ordinal)
-        && equals(&image, &row, 8, &empty)
         && equals(&image, &row, 9, &complete)
         && equals(&image, &row, 10, &empty)
         && equals(&image, &row, 11, &empty)

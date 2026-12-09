@@ -68,3 +68,14 @@ pub fn select_arguments(
 /// signed manifest spelling and checks a complete state:<name> or wildcard read hint.
 /// Empty state declarations continue to require a complete empty access set.
 pub fn scalar_name(image: &[u8], after_interface: usize) -> Option<Span>;
+
+pub enum BoolAccess {
+    Unavailable,
+    Read,
+    Write,
+}
+
+/// Inspect the selected scalar declaration only after signature and entry projection checks.
+/// Read and write hints each name the exact state slot or the wildcard. The runtime must
+/// still check every logical key, its contract scope and the ledger namespace policy.
+pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess;
