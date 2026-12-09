@@ -388,6 +388,9 @@ fn state_projection(
         }
         return Binding::Accepted;
     }
+    if listed_count(&image, &cntr, 10) != Some(1) {
+        return states_projection(&image, &cntr, &entry, &manifest, &signed);
+    }
     let slot = match state_field(&image, &cntr) {
         Some(v) => v,
         None => {
@@ -488,6 +491,307 @@ fn state_hint(image: &[u8], entry: &Fields, field: usize, name: Span) -> Binding
 
 pub fn record_type(tag: u8) -> bool {
     tag <= 5 || tag == 12 || tag == 20
+}
+
+// A compact Vec field: an eight-byte little-endian count, then that many fields.
+fn listed_count(data: &[u8], row: &Fields, index: usize) -> Option<usize> {
+    let a = row.start[index];
+    let e = row.end[index];
+    if a > e || e > data.len() || e - a < 8 {
+        return None;
+    }
+    let n = match byteorder::read_uint(&data, a, e, 8, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n > 14 { None } else { Some(n as usize) }
+}
+
+fn listed_fields(data: &[u8], row: &Fields, index: usize, n: usize) -> Option<Fields> {
+    fields(&data, row.start[index] + 8, row.end[index], n)
+}
+
+// One hint is either the wildcard or state:<name>. Returns 0 for a hint naming
+// nothing declared here, 1 for the wildcard and 2 for an exact state hint.
+fn hint_kind(image: &[u8], hints: &Fields, i: usize, name: Span) -> u8 {
+    let text = match payload::read_string(&image, hints.start[i], hints.end[i], Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    if text.end != hints.end[i] {
+        return 0;
+    }
+    let prefix = b"state:";
+    let wildcard = b"*";
+    if same(&image, text.start, text.end, &wildcard, 0, 1) {
+        return 1;
+    }
+    if text.end - text.start >= 6
+        && same(&image, text.start, text.start + 6, &prefix, 0, 6)
+        && same(&image, text.start + 6, text.end, &image, name.start, name.end) {
+        return 2;
+    }
+    0
+}
+
+fn covers(image: &[u8], entry: &Fields, field: usize, name: Span) -> bool {
+    let n = match listed_count(&image, &entry, field) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let hints = match listed_fields(&image, &entry, field, n) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        if hint_kind(&image, &hints, i, name) != 0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+// Every hint must be the wildcard or name one of the declared scalar states.
+fn hints_declared(image: &[u8], entry: &Fields, field: usize, states: &Fields, n: usize) -> bool {
+    let m = match listed_count(&image, &entry, field) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let hints = match listed_fields(&image, &entry, field, m) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut i = 0usize;
+    while i < m
+        decreases m - i
+    {
+        let mut known = false;
+        let mut j = 0usize;
+        while j < n && !known
+            decreases n - j
+        {
+            let parts = match fields(&image, states.start[j], states.end[j], 2) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let name = match string_span(&image, &parts, 0) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            known = hint_kind(&image, &hints, i, name) != 0;
+            j += 1;
+        }
+        if !known {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// Two to eight distinctly named one-node scalar record states. The signed
+// manifest projects each row in declaration order. Every access hint must be
+// the wildcard or name a declared state; a write hint needs the read hint.
+fn states_projection(
+    image: &[u8],
+    cntr: &Fields,
+    entry: &Fields,
+    manifest: &[u8],
+    signed: &Fields,
+) -> Binding {
+    let n = match listed_count(&image, &cntr, 10) {
+        Some(v) => v,
+        None => {
+            return Binding::Unsupported;
+        }
+    };
+    if n < 2 || n > 8 {
+        return Binding::Unsupported;
+    }
+    let states = match listed_fields(&image, &cntr, 10, n) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    let raw = match present(&manifest, &signed, 9) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    if raw.end - raw.start < 8
+        || byteorder::read_uint(&manifest, raw.start, raw.end, 8, Endian::Little)
+            != Some(n as u64) {
+        return Binding::BadManifest;
+    }
+    let rows = match fields(&manifest, raw.start + 8, raw.end, n) {
+        Some(v) => v,
+        None => {
+            return Binding::BadManifest;
+        }
+    };
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let parts = match fields(&image, states.start[i], states.end[i], 2) {
+            Some(v) => v,
+            None => {
+                return Binding::BadImage;
+            }
+        };
+        if !single_node(&image, &parts) {
+            return Binding::Unsupported;
+        }
+        let tag = image[parts.start[1] + 8];
+        if !record_type(tag) {
+            return Binding::Unsupported;
+        }
+        let name = match string_span(&image, &parts, 0) {
+            Some(v) => v,
+            None => {
+                return Binding::BadImage;
+            }
+        };
+        if !identifier(&image, name, false) {
+            return Binding::BadImage;
+        }
+        let mut j = 0usize;
+        while j < i
+            decreases i - j
+        {
+            let other = match fields(&image, states.start[j], states.end[j], 2) {
+                Some(v) => v,
+                None => {
+                    return Binding::BadImage;
+                }
+            };
+            if same(&image, other.start[0], other.end[0], &image, parts.start[0], parts.end[0]) {
+                return Binding::Unsupported;
+            }
+            j += 1;
+        }
+        let projected = match fields(&manifest, rows.start[i], rows.end[i], 2) {
+            Some(v) => v,
+            None => {
+                return Binding::BadManifest;
+            }
+        };
+        let spelling = match string_span(&manifest, &projected, 1) {
+            Some(v) => v,
+            None => {
+                return Binding::BadManifest;
+            }
+        };
+        if !same(
+            &manifest,
+            projected.start[0],
+            projected.end[0],
+            &image,
+            parts.start[0],
+            parts.end[0],
+        )
+            || !scalar_type(tag, &manifest, spelling) {
+            return Binding::BadManifest;
+        }
+        i += 1;
+    }
+    if listed_count(&image, &entry, 7) == Some(0)
+        || !hints_declared(&image, &entry, 7, &states, n)
+        || !hints_declared(&image, &entry, 8, &states, n) {
+        return Binding::Unsupported;
+    }
+    Binding::Accepted
+}
+
+pub fn declared_count(image: &[u8], after_interface: usize) -> usize {
+    let cntr = match fields(&image, 97, after_interface, 14) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    match listed_count(&image, &cntr, 10) {
+        Some(n) => if n >= 2 && n <= 8 { n } else { 0 },
+        None => 0,
+    }
+}
+
+pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<Declared> {
+    let n = declared_count(&image, after_interface);
+    if index >= n {
+        return None;
+    }
+    let cntr = match fields(&image, 97, after_interface, 14) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let states = match listed_fields(&image, &cntr, 10, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let parts = match fields(&image, states.start[index], states.end[index], 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !single_node(&image, &parts) {
+        return None;
+    }
+    let name = match string_span(&image, &parts, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ep = match single(&image, &cntr, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let entry = match fields(&image, ep.start, ep.end, 13) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let read = covers(&image, &entry, 7, name);
+    let write = read && covers(&image, &entry, 8, name);
+    let access = if write {
+        BoolAccess::Write
+    } else if read {
+        BoolAccess::Read
+    } else {
+        BoolAccess::Unavailable
+    };
+    Some(Declared { name: name, tag: image[parts.start[1] + 8], access: access })
 }
 
 pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess {

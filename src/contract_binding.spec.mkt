@@ -96,6 +96,26 @@ pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map>;
 /// to derive the map schema commitment for a continuation.
 pub fn bool_map_type(value: u8) -> [u8; 29];
 
+/// One of two to eight declared scalar record states and the access its
+/// signed entry hints grant. Write requires both a read and a write hint.
+#[derive(Copy)]
+pub struct Declared {
+    pub name: Span,
+    pub tag: u8,
+    pub access: BoolAccess,
+}
+/// General State admission. A CNTR with two to eight states is admitted only
+/// when every state is a distinctly named one-node scalar record type, the
+/// signed manifest projects each row in declaration order with its exact
+/// spelling, the read hint list is not empty, and each read or write hint is
+/// the wildcard or state:<declared name>. Maps among several states, other
+/// hints and more than eight states remain Unsupported. One state keeps the
+/// single-slot rules above. Returns zero outside the general shape.
+pub fn declared_count(image: &[u8], after_interface: usize) -> usize
+    ensures result == 0 || (result >= 2 && result <= 8);
+/// Call only after select succeeded on the same image.
+pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<Declared>;
+
 /// Scalar record execution supports Int, Decimal, Quantity, Bool, String,
 /// bytes, Name and Unit. The ledger must bind a record of the same embedded tag.
 pub fn record_type(tag: u8) -> bool;
