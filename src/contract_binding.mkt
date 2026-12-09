@@ -493,45 +493,119 @@ fn state_projection(
         || !matches_type {
         return Binding::BadManifest;
     }
-    // Admit the writable profile only when both access lists authorize this
-    // declared scalar. The complete entry is compared to the signed original.
+    // The writable profile needs a record type; the Boolean-key map is read
+    // only. Every hint is the wildcard or a state: key (hint_access). The
+    // complete entry is compared to the signed original.
     if !equals(&image, &entry, 8, &empty) {
         if map != None || !record_type(image[slot.start[1] + 8]) {
             return Binding::Unsupported;
         }
-        let write = state_hint(&image, &entry, 8, name);
-        if write != Binding::Accepted {
-            return write;
-        }
     }
-    state_hint(&image, &entry, 7, name)
+    let write = hints_supported(&image, &entry, 8);
+    if write != Binding::Accepted {
+        return write;
+    }
+    hints_supported(&image, &entry, 7)
 }
 
-fn state_hint(image: &[u8], entry: &Fields, field: usize, name: Span) -> Binding {
-    let hint = match single(&image, &entry, field) {
+// One entry access hint: 0 not a canonical compact string, 1 the wildcard,
+// 2 a key starting with state:, 3 any other (ledger) key.
+fn hint_class(image: &[u8], hints: &Fields, i: usize) -> u8 {
+    let text = match payload::read_string(&image, hints.start[i], hints.end[i], Layout::Compact) {
         Some(v) => v,
         None => {
-            return Binding::Unsupported;
+            return 0;
         }
     };
-    let text = match payload::read_string(&image, hint.start, hint.end, Layout::Compact) {
+    if text.end != hints.end[i] {
+        return 0;
+    }
+    let prefix = b"state:";
+    let wildcard = b"*";
+    if same(&image, text.start, text.end, &wildcard, 0, 1) {
+        return 1;
+    }
+    if text.end - text.start >= 6 && same(&image, text.start, text.start + 6, &prefix, 0, 6) {
+        return 2;
+    }
+    3
+}
+
+// Every hint of one list is the wildcard or a state: key. Ledger keys are a
+// local refusal: this profile does not execute ledger reads or writes.
+fn hints_supported(image: &[u8], entry: &Fields, field: usize) -> Binding {
+    let n = match listed_count(&image, &entry, field) {
         Some(v) => v,
         None => {
             return Binding::BadImage;
         }
     };
-    if text.end != hint.end {
-        return Binding::BadImage;
+    let hints = match listed_fields(&image, &entry, field, n) {
+        Some(v) => v,
+        None => {
+            return Binding::BadImage;
+        }
+    };
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let class = hint_class(&image, &hints, i);
+        if class == 0 {
+            return Binding::BadImage;
+        }
+        if class == 3 {
+            return Binding::Unsupported;
+        }
+        i += 1;
     }
-    let prefix = b"state:";
-    let wildcard = b"*";
-    if same(&image, text.start, text.end, &wildcard, 0, 1)
-        || (text.end - text.start >= 6
-            && same(&image, text.start, text.start + 6, &prefix, 0, 6)
-            && same(&image, text.start + 6, text.end, &image, name.start, name.end)) {
-        return Binding::Accepted;
+    Binding::Accepted
+}
+
+// Whether a list holds the wildcard (want 1) or a state: key (want 2).
+fn lists(image: &[u8], entry: &Fields, field: usize, want: u8) -> bool {
+    let n = match listed_count(&image, &entry, field) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let hints = match listed_fields(&image, &entry, field, n) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        if hint_class(&image, &hints, i) == want {
+            return true;
+        }
+        i += 1;
     }
-    Binding::Unsupported
+    false
+}
+
+// Rust's complete-hint coverage (ivm_artifact_admission policy,
+// entrypoint_claim_covers_access): a state read is covered by the wildcard
+// in either list or any state: key in either list, a state write by the
+// wildcard or a state: key in the write list. The name after state: is not
+// compared with the declarations, and CoreHost does not consult hints while
+// it runs, so the access is the entry's, not one state's.
+fn hint_access(image: &[u8], entry: &Fields) -> BoolAccess {
+    if hints_supported(&image, &entry, 7) != Binding::Accepted
+        || hints_supported(&image, &entry, 8) != Binding::Accepted {
+        return BoolAccess::Unavailable;
+    }
+    if lists(&image, &entry, 8, 1) || lists(&image, &entry, 8, 2) {
+        return BoolAccess::Write;
+    }
+    if lists(&image, &entry, 7, 1) || lists(&image, &entry, 7, 2) {
+        return BoolAccess::Read;
+    }
+    BoolAccess::Unavailable
 }
 
 pub fn record_type(tag: u8) -> bool {
@@ -560,99 +634,6 @@ fn listed_fields(data: &[u8], row: &Fields, index: usize, n: usize) -> Option<Fi
 
 // One hint is either the wildcard or state:<name>. Returns 0 for a hint naming
 // nothing declared here, 1 for the wildcard and 2 for an exact state hint.
-fn hint_kind(image: &[u8], hints: &Fields, i: usize, name: Span) -> u8 {
-    let text = match payload::read_string(&image, hints.start[i], hints.end[i], Layout::Compact) {
-        Some(v) => v,
-        None => {
-            return 0;
-        }
-    };
-    if text.end != hints.end[i] {
-        return 0;
-    }
-    let prefix = b"state:";
-    let wildcard = b"*";
-    if same(&image, text.start, text.end, &wildcard, 0, 1) {
-        return 1;
-    }
-    if text.end - text.start >= 6
-        && same(&image, text.start, text.start + 6, &prefix, 0, 6)
-        && same(&image, text.start + 6, text.end, &image, name.start, name.end) {
-        return 2;
-    }
-    0
-}
-
-fn covers(image: &[u8], entry: &Fields, field: usize, name: Span) -> bool {
-    let n = match listed_count(&image, &entry, field) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let hints = match listed_fields(&image, &entry, field, n) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let mut i = 0usize;
-    while i < n
-        decreases n - i
-    {
-        if hint_kind(&image, &hints, i, name) != 0 {
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
-// Every hint must be the wildcard or name one of the declared scalar states.
-fn hints_declared(image: &[u8], entry: &Fields, field: usize, states: &Fields, n: usize) -> bool {
-    let m = match listed_count(&image, &entry, field) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let hints = match listed_fields(&image, &entry, field, m) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let mut i = 0usize;
-    while i < m
-        decreases m - i
-    {
-        let mut known = false;
-        let mut j = 0usize;
-        while j < n && !known
-            decreases n - j
-        {
-            let parts = match fields(&image, states.start[j], states.end[j], 2) {
-                Some(v) => v,
-                None => {
-                    return false;
-                }
-            };
-            let name = match string_span(&image, &parts, 0) {
-                Some(v) => v,
-                None => {
-                    return false;
-                }
-            };
-            known = hint_kind(&image, &hints, i, name) != 0;
-            j += 1;
-        }
-        if !known {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
 
 // Two to eight distinctly named one-node scalar record states. The signed
 // manifest projects each row in declaration order. Every access hint must be
@@ -770,10 +751,13 @@ fn states_projection(
         }
         i += 1;
     }
-    if listed_count(&image, &entry, 7) == Some(0)
-        || !hints_declared(&image, &entry, 7, &states, n)
-        || !hints_declared(&image, &entry, 8, &states, n) {
-        return Binding::Unsupported;
+    let read = hints_supported(&image, &entry, 7);
+    if read != Binding::Accepted {
+        return read;
+    }
+    let write = hints_supported(&image, &entry, 8);
+    if write != Binding::Accepted {
+        return write;
     }
     Binding::Accepted
 }
@@ -835,15 +819,7 @@ pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<De
             return None;
         }
     };
-    let read = covers(&image, &entry, 7, name);
-    let write = read && covers(&image, &entry, 8, name);
-    let access = if write {
-        BoolAccess::Write
-    } else if read {
-        BoolAccess::Read
-    } else {
-        BoolAccess::Unavailable
-    };
+    let access = hint_access(&image, &entry);
     let key = typed_map(&image, &parts);
     match key {
         Some(k) => Some(Declared {
@@ -901,17 +877,7 @@ pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAcces
             return BoolAccess::Unavailable;
         }
     };
-    if state_hint(&image, &entry, 7, name) != Binding::Accepted {
-        return BoolAccess::Unavailable;
-    }
-    let empty = [0u8; 8];
-    if equals(&image, &entry, 8, &empty) {
-        return BoolAccess::Read;
-    }
-    if state_hint(&image, &entry, 8, name) == Binding::Accepted {
-        return BoolAccess::Write;
-    }
-    BoolAccess::Unavailable
+    hint_access(&image, &entry)
 }
 
 fn unit_result_entry(image: &[u8], row: &Fields) -> bool {

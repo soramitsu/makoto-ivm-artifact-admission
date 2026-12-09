@@ -65,7 +65,8 @@ pub fn select_arguments(
 
 /// After select or select_arguments succeeds on the same image, recover the single
 /// scalar state name if declared. Selection compares its one-node CNTR type to the
-/// signed manifest spelling and checks a complete state:<name> or wildcard read hint.
+/// signed manifest spelling and checks that every entry hint is the wildcard or a
+/// state: key (see Entry hints below).
 /// Empty state declarations continue to require a complete empty access set.
 pub fn scalar_name(image: &[u8], after_interface: usize) -> Option<Span>;
 
@@ -75,9 +76,23 @@ pub enum BoolAccess {
     Write,
 }
 
+/// Entry hints, settled against Rust's artifact verifier
+/// (ivm_artifact_admission policy: validate_access_keys and
+/// entrypoint_claim_covers_access, applied because the entry marks its hints
+/// complete). Rust admits any non-blank key and, for a reachable State call,
+/// requires coverage: a read is covered by the wildcard in either list or any
+/// key starting with state: in either list; a write by the wildcard or a
+/// state: key in the write list. The text after state: is not compared with
+/// the declarations (state:delta, state:beta/x and a single-slot hint naming
+/// another state all cover), the read list may be empty, and CoreHost does
+/// not consult hints while it runs. Makoto computes the same entry-wide
+/// access: Write if the write list holds the wildcard or a state: key, else
+/// Read if the read list does, else Unavailable. A key that is neither the
+/// wildcard nor a state: key (a ledger hint) is a local Unsupported refusal,
+/// since this profile does not execute ledger reads or writes.
 /// Inspect the selected scalar declaration only after signature and entry projection checks.
-/// Read and write hints each name the exact state slot or the wildcard. The runtime must
-/// still check every logical key, its contract scope and the ledger namespace policy.
+/// The runtime must still check every logical key, its contract scope and the
+/// ledger namespace policy.
 pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess;
 
 #[derive(Copy)]
@@ -88,7 +103,7 @@ pub struct Map {
 
 /// Extract coordinates after successful selection of a read-only Boolean-key
 /// StateMap with a scalar value. Selection binds the complete compact type,
-/// exact manifest spelling, declaration name and authorized read hint.
+/// exact manifest spelling, declaration name and supported hints.
 pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map>;
 
 /// Canonical embedded type body for a Boolean-key map and a one-node value
@@ -96,8 +111,8 @@ pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map>;
 /// to derive the map schema commitment for a continuation.
 pub fn bool_map_type(value: u8) -> [u8; 29];
 
-/// One of two to eight declared scalar record states and the access its
-/// signed entry hints grant. Write requires both a read and a write hint.
+/// One of two to eight declared states and the entry-wide access the signed
+/// entry hints grant (Entry hints above); every state has the same access.
 #[derive(Copy)]
 pub struct Declared {
     pub name: Span,
@@ -115,9 +130,11 @@ pub struct Declared {
 /// StateMap of two such types (key not Unit, manifest spelling
 /// StateMap<key, value>), the
 /// signed manifest projects each row in declaration order with its exact
-/// spelling, the read hint list is not empty, and each read or write hint is
-/// the wildcard or state:<declared name>. Maps with other key or value
-/// types, other hints and more than eight states remain Unsupported. One state keeps the
+/// spelling, and each read or write hint is the wildcard or a state: key.
+/// Maps with other key or value types, ledger hints and more than eight
+/// states remain Unsupported. None of these depends on the owner's
+/// openings, so a general binding refused here (901) is not cured by
+/// opening more states. One state keeps the
 /// single-slot rules above. Returns zero outside the general shape.
 pub fn declared_count(image: &[u8], after_interface: usize) -> usize
     ensures result == 0 || (result >= 2 && result <= 8);
