@@ -843,6 +843,34 @@ pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess {
     record_access(&image, after_interface, 3)
 }
 
+pub fn entry_access(image: &[u8], after_interface: usize) -> BoolAccess {
+    let cntr = match fields(&image, 97, after_interface, 14) {
+        Some(v) => v,
+        None => {
+            return BoolAccess::Unavailable;
+        }
+    };
+    single_entry_access(&image, &cntr)
+}
+
+// The hint access of the one entrypoint, or Unavailable when the interface
+// does not hold exactly one well-formed entry.
+fn single_entry_access(image: &[u8], cntr: &Fields) -> BoolAccess {
+    let ep = match single(&image, &cntr, 8) {
+        Some(v) => v,
+        None => {
+            return BoolAccess::Unavailable;
+        }
+    };
+    let entry = match fields(&image, ep.start, ep.end, 13) {
+        Some(v) => v,
+        None => {
+            return BoolAccess::Unavailable;
+        }
+    };
+    hint_access(&image, &entry)
+}
+
 pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAccess {
     let cntr = match fields(&image, 97, after_interface, 14) {
         Some(v) => v,
@@ -859,25 +887,10 @@ pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAcces
     if !record_type(tag) || image[scalar.start[1] + 8] != tag {
         return BoolAccess::Unavailable;
     }
-    let name = match string_span(&image, &scalar, 0) {
-        Some(v) => v,
-        None => {
-            return BoolAccess::Unavailable;
-        }
-    };
-    let ep = match single(&image, &cntr, 8) {
-        Some(v) => v,
-        None => {
-            return BoolAccess::Unavailable;
-        }
-    };
-    let entry = match fields(&image, ep.start, ep.end, 13) {
-        Some(v) => v,
-        None => {
-            return BoolAccess::Unavailable;
-        }
-    };
-    hint_access(&image, &entry)
+    if string_span(&image, &scalar, 0) == None {
+        return BoolAccess::Unavailable;
+    }
+    single_entry_access(&image, &cntr)
 }
 
 fn unit_result_entry(image: &[u8], row: &Fields) -> bool {
@@ -1577,4 +1590,53 @@ pub fn ledger_write(image: &[u8], after_interface: usize) -> bool {
 }
 pub fn ledger_read(image: &[u8], after_interface: usize) -> bool {
     ledger_access(&image, after_interface, false)
+}
+
+#[test]
+fn empty_hint_lists_grant_no_state_access() {
+    // An empty compact Vec, then a Vec holding the one hint "state:x".
+    let bytes = [
+        0u8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        8,
+        7,
+        115,
+        116,
+        97,
+        116,
+        101,
+        58,
+        120,
+    ];
+    let mut entry = Fields { start: [0usize; 14], end: [0usize; 14] };
+    entry.start[7] = 0;
+    entry.end[7] = 8;
+    entry.start[8] = 0;
+    entry.end[8] = 8;
+    let neither = hint_access(&bytes, &entry);
+    entry.end[7] = 25;
+    entry.start[7] = 8;
+    let read = hint_access(&bytes, &entry);
+    entry.start[8] = 8;
+    entry.end[8] = 25;
+    let both = hint_access(&bytes, &entry);
+    entry.start[7] = 0;
+    entry.end[7] = 8;
+    let write = hint_access(&bytes, &entry);
+    assert neither == BoolAccess::Unavailable && read == BoolAccess::Read;
+    assert write == BoolAccess::Write && both == BoolAccess::Write;
 }

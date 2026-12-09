@@ -95,6 +95,13 @@ pub enum BoolAccess {
 /// ledger namespace policy.
 pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess;
 
+/// The entry-wide access the selected entry's hints grant (Entry hints
+/// above), whatever the State declarations: Write, Read, or Unavailable when
+/// neither list holds the wildcard or a state: key. Rust refuses an artifact
+/// whose complete hints leave a reachable State call uncovered, so a caller
+/// must run no State call when this is Unavailable.
+pub fn entry_access(image: &[u8], after_interface: usize) -> BoolAccess;
+
 #[derive(Copy)]
 pub struct Map {
     pub name: Span,
