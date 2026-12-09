@@ -358,6 +358,51 @@ pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map> {
     Some(Map { name: name, value: tag })
 }
 
+// StateMap<K, V> of two scalar record types: the 29-byte embedded type with
+// the key tag at 18 and the value tag at 28.
+fn typed_map(image: &[u8], parts: &Fields) -> Option<u8> {
+    let at = parts.start[1];
+    if parts.end[1] - at != 29 {
+        return None;
+    }
+    let key = image[at + 18];
+    let value = image[at + 28];
+    let mut expected = bool_map_type(value);
+    expected[18] = key;
+    if same(&image, at, at + 29, &expected, 0, 29)
+        && key != 20
+        && record_type(key)
+        && record_type(value) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+// The manifest spells a typed map StateMap<key, value> with the scalar
+// spellings of both tags.
+fn typed_map_type(key: u8, value: u8, manifest: &[u8], spelling: Span) -> bool {
+    let open = b"StateMap<";
+    let n = open.len();
+    if spelling.end - spelling.start <= n + 3
+        || manifest[spelling.end - 1] != 62
+        || !same(&manifest, spelling.start, spelling.start + n, &open, 0, n) {
+        return false;
+    }
+    let mut comma = spelling.start + n;
+    while comma + 1 < spelling.end && !(manifest[comma] == 44 && manifest[comma + 1] == 32)
+        decreases spelling.end - comma
+    {
+        comma += 1;
+    }
+    if comma + 1 >= spelling.end - 1 {
+        return false;
+    }
+    let first = Span { start: spelling.start + n, end: comma };
+    let second = Span { start: comma + 2, end: spelling.end - 1 };
+    scalar_type(key, &manifest, first) && scalar_type(value, &manifest, second)
+}
+
 fn map_type(tag: u8, manifest: &[u8], spelling: Span) -> bool {
     let prefix = b"StateMap<bool, ";
     let n = prefix.len();
@@ -661,10 +706,15 @@ fn states_projection(
                 return Binding::BadImage;
             }
         };
-        if !single_node(&image, &parts) {
+        let scalar = single_node(&image, &parts);
+        let key: Option<u8> = if scalar { None } else { typed_map(&image, &parts) };
+        if !scalar && key == None {
             return Binding::Unsupported;
         }
-        let tag = image[parts.start[1] + 8];
+        let tag = match key {
+            Some(_) => image[parts.start[1] + 28],
+            None => image[parts.start[1] + 8],
+        };
         if !record_type(tag) {
             return Binding::Unsupported;
         }
@@ -712,7 +762,10 @@ fn states_projection(
             parts.start[0],
             parts.end[0],
         )
-            || !scalar_type(tag, &manifest, spelling) {
+            || !(match key {
+                Some(k) => typed_map_type(k, tag, &manifest, spelling),
+                None => scalar_type(tag, &manifest, spelling),
+            }) {
             return Binding::BadManifest;
         }
         i += 1;
@@ -761,7 +814,7 @@ pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<De
             return None;
         }
     };
-    if !single_node(&image, &parts) {
+    if !single_node(&image, &parts) && typed_map(&image, &parts) == None {
         return None;
     }
     let name = match string_span(&image, &parts, 0) {
@@ -791,7 +844,23 @@ pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<De
     } else {
         BoolAccess::Unavailable
     };
-    Some(Declared { name: name, tag: image[parts.start[1] + 8], access: access })
+    let key = typed_map(&image, &parts);
+    match key {
+        Some(k) => Some(Declared {
+            name: name,
+            tag: image[parts.start[1] + 28],
+            access: access,
+            map: true,
+            key: k,
+        }),
+        None => Some(Declared {
+            name: name,
+            tag: image[parts.start[1] + 8],
+            access: access,
+            map: false,
+            key: 0,
+        }),
+    }
 }
 
 pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess {
