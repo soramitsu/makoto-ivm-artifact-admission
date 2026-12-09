@@ -79,3 +79,24 @@ pub enum BoolAccess {
 /// Read and write hints each name the exact state slot or the wildcard. The runtime must
 /// still check every logical key, its contract scope and the ledger namespace policy.
 pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess;
+
+#[derive(Copy)]
+pub struct Map {
+    pub name: Span,
+    pub value: u8,
+}
+
+/// Extract coordinates after successful selection of a read-only Boolean-key
+/// StateMap with a scalar value. Selection binds the complete compact type,
+/// exact manifest spelling, declaration name and authorized read hint.
+pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map>;
+
+/// Canonical embedded type body for a Boolean-key map and a one-node value
+/// tag. Admission checks the value spelling before execution uses the body
+/// to derive the map schema commitment for a continuation.
+pub fn bool_map_type(value: u8) -> [u8; 29];
+
+/// Scalar record execution supports Int, Decimal, Quantity, Bool, String,
+/// bytes, Name and Unit. The ledger must bind a record of the same embedded tag.
+pub fn record_type(tag: u8) -> bool;
+pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAccess;

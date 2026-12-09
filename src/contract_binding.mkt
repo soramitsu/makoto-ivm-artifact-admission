@@ -262,22 +262,30 @@ fn scalar_type(tag: u8, manifest: &[u8], ty: Span) -> bool {
         _ => false,
     }
 }
-fn scalar_field(image: &[u8], cntr: &Fields) -> Option<Fields> {
+fn state_field(image: &[u8], cntr: &Fields) -> Option<Fields> {
     let slot = match single(&image, &cntr, 10) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let parts = match fields(&image, slot.start, slot.end, 2) {
+    fields(&image, slot.start, slot.end, 2)
+}
+
+fn single_node(image: &[u8], parts: &Fields) -> bool {
+    let ty = parts.start[1];
+    parts.end[1] - ty == 9
+        && byteorder::read_uint(&image, ty, parts.end[1], 8, Endian::Little) == Some(1)
+}
+
+fn scalar_field(image: &[u8], cntr: &Fields) -> Option<Fields> {
+    let parts = match state_field(&image, &cntr) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let ty = parts.start[1];
-    if parts.end[1] - ty != 9
-        || byteorder::read_uint(&image, ty, parts.end[1], 8, Endian::Little) != Some(1) {
+    if !single_node(&image, &parts) {
         return None;
     }
     Some(parts)
@@ -297,7 +305,72 @@ pub fn scalar_name(image: &[u8], after_interface: usize) -> Option<Span> {
     };
     string_span(&image, &scalar, 0)
 }
-fn scalar_projection(
+// Canonical EmbeddedStateTypeV1 stores a byte-counted node program.
+// StateMap (16) contains two separately length-delimited scalar programs.
+pub fn bool_map_type(value: u8) -> [u8; 29] {
+    let mut bytes = [0u8; 29];
+    bytes[0] = 21;
+    bytes[8] = 16;
+    bytes[9] = 9;
+    bytes[10] = 1;
+    bytes[18] = 3;
+    bytes[19] = 9;
+    bytes[20] = 1;
+    bytes[28] = value;
+    bytes
+}
+
+fn map_value(image: &[u8], parts: &Fields) -> Option<u8> {
+    let at = parts.start[1];
+    if parts.end[1] - at != 29 {
+        return None;
+    }
+    let tag = image[at + 28];
+    let expected = bool_map_type(tag);
+    if same(&image, at, at + 29, &expected, 0, 29) { Some(tag) } else { None }
+}
+
+pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map> {
+    let cntr = match fields(&image, 97, after_interface, 14) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let parts = match state_field(&image, &cntr) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let tag = match map_value(&image, &parts) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let name = match string_span(&image, &parts, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Map { name: name, value: tag })
+}
+
+fn map_type(tag: u8, manifest: &[u8], spelling: Span) -> bool {
+    let prefix = b"StateMap<bool, ";
+    let n = prefix.len();
+    if spelling.end - spelling.start <= n + 1
+        || manifest[spelling.end - 1] != 62
+        || !same(&manifest, spelling.start, spelling.start + n, &prefix, 0, n) {
+        return false;
+    }
+    let inner = Span { start: spelling.start + n, end: spelling.end - 1 };
+    scalar_type(tag, &manifest, inner)
+}
+
+fn state_projection(
     image: &[u8],
     cntr: &Fields,
     entry: &Fields,
@@ -314,13 +387,17 @@ fn scalar_projection(
         }
         return Binding::Accepted;
     }
-    let scalar = match scalar_field(&image, &cntr) {
+    let slot = match state_field(&image, &cntr) {
         Some(v) => v,
         None => {
             return Binding::Unsupported;
         }
     };
-    let name = match string_span(&image, &scalar, 0) {
+    let map = map_value(&image, &slot);
+    if map == None && !single_node(&image, &slot) {
+        return Binding::Unsupported;
+    }
+    let name = match string_span(&image, &slot, 0) {
         Some(v) => v,
         None => {
             return Binding::BadImage;
@@ -359,32 +436,29 @@ fn scalar_projection(
             return Binding::BadManifest;
         }
     };
-    if !same(
-        &manifest,
-        projected.start[0],
-        projected.end[0],
-        &image,
-        scalar.start[0],
-        scalar.end[0],
-    )
-        || !scalar_type(image[scalar.start[1] + 8], &manifest, spelling) {
+    let matches_type = match map {
+        Some(tag) => map_type(tag, &manifest, spelling),
+        None => scalar_type(image[slot.start[1] + 8], &manifest, spelling),
+    };
+    if !same(&manifest, projected.start[0], projected.end[0], &image, slot.start[0], slot.end[0])
+        || !matches_type {
         return Binding::BadManifest;
     }
     // Admit the writable profile only when both access lists authorize this
     // declared scalar. The complete entry is compared to the signed original.
     if !equals(&image, &entry, 8, &empty) {
-        if image[scalar.start[1] + 8] != 3 {
+        if map != None || !record_type(image[slot.start[1] + 8]) {
             return Binding::Unsupported;
         }
-        let write = scalar_hint(&image, &entry, 8, name);
+        let write = state_hint(&image, &entry, 8, name);
         if write != Binding::Accepted {
             return write;
         }
     }
-    scalar_hint(&image, &entry, 7, name)
+    state_hint(&image, &entry, 7, name)
 }
 
-fn scalar_hint(image: &[u8], entry: &Fields, field: usize, name: Span) -> Binding {
+fn state_hint(image: &[u8], entry: &Fields, field: usize, name: Span) -> Binding {
     let hint = match single(&image, &entry, field) {
         Some(v) => v,
         None => {
@@ -411,7 +485,15 @@ fn scalar_hint(image: &[u8], entry: &Fields, field: usize, name: Span) -> Bindin
     Binding::Unsupported
 }
 
+pub fn record_type(tag: u8) -> bool {
+    tag <= 5 || tag == 12 || tag == 20
+}
+
 pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess {
+    record_access(&image, after_interface, 3)
+}
+
+pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAccess {
     let cntr = match fields(&image, 97, after_interface, 14) {
         Some(v) => v,
         None => {
@@ -424,7 +506,7 @@ pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess {
             return BoolAccess::Unavailable;
         }
     };
-    if image[scalar.start[1] + 8] != 3 {
+    if !record_type(tag) || image[scalar.start[1] + 8] != tag {
         return BoolAccess::Unavailable;
     }
     let name = match string_span(&image, &scalar, 0) {
@@ -445,14 +527,14 @@ pub fn bool_access(image: &[u8], after_interface: usize) -> BoolAccess {
             return BoolAccess::Unavailable;
         }
     };
-    if scalar_hint(&image, &entry, 7, name) != Binding::Accepted {
+    if state_hint(&image, &entry, 7, name) != Binding::Accepted {
         return BoolAccess::Unavailable;
     }
     let empty = [0u8; 8];
     if equals(&image, &entry, 8, &empty) {
         return BoolAccess::Read;
     }
-    if scalar_hint(&image, &entry, 8, name) == Binding::Accepted {
+    if state_hint(&image, &entry, 8, name) == Binding::Accepted {
         return BoolAccess::Write;
     }
     BoolAccess::Unavailable
@@ -709,7 +791,7 @@ fn selected(
             return Binding::BadImage;
         }
     };
-    let projection = scalar_projection(&image, &cntr, &entry, &manifest, &signed);
+    let projection = state_projection(&image, &cntr, &entry, &manifest, &signed);
     if projection != Binding::Accepted {
         return projection;
     }
