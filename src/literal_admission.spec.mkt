@@ -65,3 +65,7 @@ pub fn c10_directory(
 /// Check every indexed opcode after the loader's syscall admission, including words following HALT.
 /// The directory must have been validated against the same original immutable image.
 pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section) -> bool;
+
+/// Check the exact current AccountId payload shared by immutable literals
+/// and runtime inputs. The caller separately checks the AccountId TLV.
+pub fn account_id(image: &[u8], start: usize, end: usize) -> LiteralStatus;

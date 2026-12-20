@@ -12,9 +12,12 @@ use program_header::Profile;
 /// the complete initialized prefix and these coordinates unchanged.
 #[derive(Copy)]
 pub struct Program {
-    /// A deployed clock or identity call anywhere in the protected code requires
+    /// A deployed clock, identity or balance call anywhere in the protected code requires
     /// a complete authenticated invocation frame, before execution.
     pub needs_context: bool,
+    /// One or more protected GET_ACCOUNT_BALANCE calls need a separate
+    /// authenticated Global holding in addition to the invocation frame.
+    pub needs_balance: bool,
     pub header: usize,
     pub first: usize,
     pub entry_pc: usize,
@@ -145,7 +148,11 @@ pub fn identity_service(number: u32) -> bool;
 /// (0x10031 through 0x10033). Deployed writers may also compare TLVs
 /// (0x5f) and read GET_AUTHORITY (0xa4), SYSVAR_AUTHORITY (0x10023),
 /// SYSVAR_CONTRACT_ADDRESS (0x10024), SYSVAR_ENTRYPOINT (0x10025)
-/// and SYSVAR_CONTRACT_SUBJECT (0x10027). Check every word, including
+/// and SYSVAR_CONTRACT_SUBJECT (0x10027). GET_ACCOUNT_BALANCE (0xf9)
+/// requires a ledger read claim under Rust entrypoint_claim_covers_access.
+/// In this complete-hint subset, require a wildcard in either the read
+/// or write list. Concrete ledger hints remain outside the profile.
+/// Enforce this conservative check on every word, including
 /// unreachable calls. A contract using these clock or identity services requires
 /// an authenticated current frame. The signed typed guests at 07ff34887b
 /// also exercise the Int (0x10100..0x1011a) and Decimal (0x10120..0x10130)

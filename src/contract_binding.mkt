@@ -2287,6 +2287,7 @@ fn public_entry(
         return None;
     }
     Some(PublicInterface {
+        global_read: lists(&image, &entry, 7, 1) || lists(&image, &entry, 8, 1),
         arguments: bound.args,
         integer_mask: bound.integers,
         bool_result: kind == PublicKind::Bool,
@@ -2482,4 +2483,21 @@ pub fn unit_interface(
         }
         None => None,
     }
+}
+
+#[test]
+fn balance_read_needs_a_global_hint_even_when_state_is_writable() {
+    let hints = b"\x01\x00\x00\x00\x00\x00\x00\x00\x08\x07state:x\x02\x00\x00\x00\x00\x00\x00\x00\x02\x01*\x08\x07state:x";
+    let mut entry = Fields { start: [0usize; 16], end: [0usize; 16] };
+    entry.end[7] = 17;
+    entry.end[8] = 17;
+    let state = hint_access(&hints, &entry);
+    let named = lists(&hints, &entry, 7, 1) || lists(&hints, &entry, 8, 1);
+    entry.start[7] = 17;
+    entry.end[7] = 37;
+    let read = lists(&hints, &entry, 7, 1);
+    entry.start[8] = 17;
+    entry.end[8] = 37;
+    let write = lists(&hints, &entry, 8, 1);
+    assert state == BoolAccess::Write && !named && read && write;
 }

@@ -527,7 +527,7 @@ fn standalone_layout_requires_the_fixed_header_and_no_contract_interface() {
     assert contract == LiteralStatus::InvalidSections && s.code_start == 49;
 }
 
-fn account_id(image: &[u8], start: usize, end: usize) -> LiteralStatus {
+pub fn account_id(image: &[u8], start: usize, end: usize) -> LiteralStatus {
     if end > image.len() || start > end || end - start != 98 {
         return LiteralStatus::InvalidPayload;
     }

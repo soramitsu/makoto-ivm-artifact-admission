@@ -1004,6 +1004,7 @@ fn writer_cases() -> io::Result<()> {
         include_bytes!("state-block-clock.to").as_slice(),
         include_bytes!("state-block-identity.to").as_slice(),
         include_bytes!("state-block-identity-wrong.to").as_slice(),
+        include_bytes!("state-balance-read.to").as_slice(),
         include_bytes!("state-multi-large-set.to").as_slice(),
         include_bytes!("state-multi-large-open.to").as_slice(),
         include_bytes!("state-pair-string.to").as_slice(),
@@ -1029,6 +1030,22 @@ fn writer_cases() -> io::Result<()> {
         cases.check("state_order", image, "run", false);
         let duplicate = rewrite(image, |c| c.states[1].name = c.states[0].name.clone());
         cases.check("duplicate_state", &duplicate, "run", false);
+    }
+
+    // A complete state hint alone cannot cover a ledger read. A global
+    // write hint covers reads as well (Iroha ca0cf479d4, balance-read).
+    let balance = include_bytes!("state-balance-read.to");
+    for (read, write, accepted) in [
+        (None, "state:balance", false),
+        (Some("state:balance"), "state:balance", false),
+        (None, "*", true),
+    ] {
+        let image = rewrite(balance, |c| {
+            let entry = &mut c.entrypoints[0];
+            entry.read_keys = read.into_iter().map(str::to_owned).collect();
+            entry.write_keys = vec![write.to_owned()];
+        });
+        cases.check("balance_read_claim", &image, "run", accepted);
     }
 
     // Typed Boolean writes count the same slot after SET and again after DEL.

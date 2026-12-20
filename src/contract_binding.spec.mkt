@@ -227,6 +227,9 @@ pub fn unit_interface(
 /// zero-argument entry has an empty span and zero words.
 #[derive(Copy)]
 pub struct PublicInterface {
+    /// The authenticated descriptor contains a wildcard among its read
+    /// or write hints. This profile accepts only wildcards and state keys.
+    pub global_read: bool,
     pub after_interface: usize,
     pub relative_pc: usize,
     pub frame_bytes: usize,
