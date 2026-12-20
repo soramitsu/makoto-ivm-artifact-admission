@@ -162,3 +162,32 @@ pub fn ledger_read(image: &[u8], after_interface: usize) -> bool;
 /// Count one to sixteen distinctly named Boolean fields in an original
 /// compact argument schema body. This is also the protected entry shape.
 pub fn boolean_count(image: &[u8], start: usize, end: usize) -> Option<usize>;
+
+/// Original C10 CNTR end and the single selected callable's relative PC and
+/// frame size. This is the signed interface stage only. c10_admission::unit
+/// joins it to literal and whole-program verification before execution.
+#[derive(Copy)]
+pub struct UnitInterface {
+    pub after_interface: usize,
+    pub relative_pc: usize,
+    pub frame_bytes: usize,
+}
+
+/// Verify one ordinary public, non-ZK C10 Kotoage with no arguments and a
+/// Unit result. Bind the full artifact hash, compact CNTR, exact signature
+/// payload, name, callable and authorized Ed25519 signer. Accept no state,
+/// permission, event, translation, enum, trigger or error-message declarations.
+/// Support up to 14 nominal errors with up to 14 ASCII variants each, empty
+/// access hints and either absent or complete access reporting. See Rust
+/// a1fce15b31 ivm_artifact_admission::policy and verified_from_parts.
+pub fn unit_interface(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<UnitInterface>;

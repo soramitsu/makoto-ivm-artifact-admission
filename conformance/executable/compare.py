@@ -1,4 +1,4 @@
-"""Replay Rust's public standalone C10 loader decisions or regenerate from matching rlibs."""
+"""Replay Rust C10 loader and signed entry decisions or regenerate from matching rlibs."""
 import argparse
 import gzip
 import hashlib
@@ -9,19 +9,24 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 REFERENCE = "a1fce15b3107a013076970f0cba0b91b6e4fe681"
-CORPUS = HERE / f"executables-{REFERENCE[:10]}.bin.gz"
-SHA256 = "f330dd0c78a6aa9991fae71a6937a3d686211ffed90e8d8353bccf20b5bf336c"
 CRATES = ("ivm", "ivm_abi", "norito")
+SIGNING = ("iroha_crypto", "iroha_allocation", "kotodama_lang")
+STREAMS = (
+    ("executables", "reference.rs", CRATES, "6,495 standalone loader",
+     "f330dd0c78a6aa9991fae71a6937a3d686211ffed90e8d8353bccf20b5bf336c"),
+    ("unit", "unit.rs", CRATES + SIGNING, "68 signed Unit",
+     "42dd9a94c1116f9af8067f010831723226be8128387e05e5dc8327bb45261fba"),
+)
 
 
-def generate(args):
+def generate(args, source, crates):
     with tempfile.TemporaryDirectory() as tmp:
         oracle = Path(tmp) / "executable-reference"
         build = [args.rustc, "--edition=2024", "-C", "strip=debuginfo"]
-        for name in CRATES:
+        for name in crates:
             path = getattr(args, f"{name}_rlib").resolve(strict=True)
             build.extend(["-L", f"dependency={path.parent}", "--extern", f"{name}={path}"])
-        subprocess.run([*build, HERE / "reference.rs", "-o", oracle], check=True)
+        subprocess.run([*build, HERE / source, "-o", oracle], check=True)
         return subprocess.check_output([oracle])
 
 
@@ -30,29 +35,34 @@ def main():
     parser.add_argument("--kamotsu", required=True, type=Path)
     parser.add_argument("--rustc", default="rustc")
     parser.add_argument("--write-fixture", action="store_true")
-    for name in CRATES:
+    for name in CRATES + SIGNING:
         parser.add_argument(f"--{name.replace('_', '-')}-rlib", type=Path)
     args = parser.parse_args()
-    libs = [getattr(args, f"{name}_rlib") for name in CRATES]
-    if any(libs) or args.write_fixture:
-        if not all(libs):
-            parser.error("regeneration requires ivm, ivm_abi and norito from one Rust build")
-        vectors = generate(args)
-        if not args.write_fixture and vectors != gzip.decompress(CORPUS.read_bytes()):
-            raise ValueError("Rust decisions differ from the stored stream")
-    else:
-        vectors = gzip.decompress(CORPUS.read_bytes())
-    if hashlib.sha256(vectors).hexdigest() != SHA256:
-        raise ValueError(f"unexpected decision stream for {REFERENCE}")
+    libs = {name for name in CRATES + SIGNING if getattr(args, f"{name}_rlib")}
+    if (libs or args.write_fixture) and not set(CRATES).issubset(libs):
+        parser.error("regeneration requires ivm, ivm_abi and norito from one Rust build")
+    if libs.intersection(SIGNING) and not set(SIGNING).issubset(libs):
+        parser.error("signed cases additionally require iroha_crypto, iroha_allocation and kotodama_lang")
     subprocess.run([args.kamotsu.resolve(), "--package", HERE, "build"], check=True)
     checker = HERE / "target/debug/c10_executable_vectors"
-    result = subprocess.run([checker], input=vectors, env={**os.environ, "PATH": ""}, capture_output=True)
-    if result.returncode:
-        raise RuntimeError(f"Makoto mismatch at case {result.stdout.decode().strip()}: "
-                           f"{result.stderr.decode().strip()}")
-    if args.write_fixture:
-        CORPUS.write_bytes(gzip.compress(vectors, mtime=0))
-    print(f"Makoto matched all 6,495 C10 standalone loader cases from Rust {REFERENCE[:10]}.")
+    for name, source, crates, label, digest in STREAMS:
+        corpus = HERE / f"{name}-{REFERENCE[:10]}.bin.gz"
+        regenerate = set(crates).issubset(libs)
+        if regenerate:
+            vectors = generate(args, source, crates)
+            if not args.write_fixture and vectors != gzip.decompress(corpus.read_bytes()):
+                raise ValueError(f"Rust {name} decisions differ from the stored stream")
+        else:
+            vectors = gzip.decompress(corpus.read_bytes())
+        if hashlib.sha256(vectors).hexdigest() != digest:
+            raise ValueError(f"unexpected {name} stream for {REFERENCE}")
+        result = subprocess.run([checker], input=vectors, env={**os.environ, "PATH": ""}, capture_output=True)
+        if result.returncode:
+            raise RuntimeError(f"Makoto mismatch at {name} case {result.stdout.decode().strip()}: "
+                               f"{result.stderr.decode().strip()}")
+        if args.write_fixture and regenerate:
+            corpus.write_bytes(gzip.compress(vectors, mtime=0))
+        print(f"Makoto matched all {label} cases from Rust {REFERENCE[:10]}.")
 
 
 if __name__ == "__main__":

@@ -5,11 +5,15 @@ use program_header::Profile;
 /// interval contains instruction words. cycles is the ZK trace bound, zero for
 /// an ordinary non-ZK image. directory and data_end are absolute offsets
 /// of the LTLB marker and end of packed data, or the code offset when absent.
-/// The caller keeps the complete initialized prefix and coordinates unchanged.
+/// entry_pc is the selected guest PC, equal to first in a standalone image.
+/// frame_bytes reserves the selected callable's stack space. The caller keeps
+/// the complete initialized prefix and these coordinates unchanged.
 #[derive(Copy)]
 pub struct Program {
     pub header: usize,
     pub first: usize,
+    pub entry_pc: usize,
+    pub frame_bytes: usize,
     pub end: usize,
     pub cycles: u64,
     pub mode: u8,
@@ -44,3 +48,24 @@ pub fn entry(image: &[u8], program: &Program, index: usize) -> Option<Literal>;
 /// Match an exact guest pointer to its validated TLV. Reject interior
 /// addresses, scalar literals, headers, padding and instructions.
 pub fn pointer(image: &[u8], program: &Program, address: u64) -> Option<Literal>;
+
+/// Authenticate a signed non-ZK public Unit Kotoage in the ordinary C10 ABI.
+/// Use the original canonical manifest signature payload, the trusted signer
+/// and the registered artifact hash. The selector must name the single public
+/// entry from contract_binding::unit_interface. Enforce typed literals and
+/// canonical words including unreachable code. Every direct target and every
+/// required fallthrough must land in the executable interval. Only a canonical
+/// JALR r0,r1,0 may return. Calls to helpers, recursion and host syscalls are
+/// outside this single-callable subset. None also covers unsupported shapes.
+/// Runtime must enforce protected returns, frame ownership and result types.
+pub fn unit(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<Program>;

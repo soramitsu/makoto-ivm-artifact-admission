@@ -28,6 +28,21 @@ python3 conformance/executable/compare.py --kamotsu "$KAMOTSU" \
   --ivm-rlib "$IVM_RLIB" --ivm-abi-rlib "$ABI_RLIB" --norito-rlib "$NORITO_RLIB"
 ```
 
+## Signed C10 Unit entry
+
+Use `c10_admission::unit` with a complete non-ZK C10 ABI V1 image, the original canonical `ContractManifestSignaturePayload` frame, the authorized Ed25519 public key and its signature, the registered contract hash and the selected name. The caller obtains the key and registered hash from trusted state. The reader binds the artifact to the signed projection, verifies the selector, matches a single callable to its public entry and checks the typed literal table and every instruction. The selected `Program.entry_pc` is a guest address. It includes the prefix and the relative PC declared by CNTR. `Program.frame_bytes` is the aligned stack reservation for that call. The execution owner must enforce protected returns and result-table integrity.
+
+This entry path supports one public `authorize(anyone)` Kotoage with no arguments, a Unit result and no state, triggers, effects or host calls. It requires an ASCII identifier subset, a compiler fingerprint with a visible ASCII character, and empty access hints with absent or complete reporting. It supports up to 14 nominal errors with up to 14 distinct ASCII variants each, including the compiler's ListError and NumericError catalogs. Every direct target and every required fallthrough must stay inside the instruction stream. A return must be `JALR r0,r1,0`. A second callable, a linked call, embedded debug metadata, an unsupported typed literal or a final instruction requiring a successor leaves the image outside this subset. `None` covers both invalid and unsupported contracts.
+
+The standalone checker also replays 68 signed decisions from the pinned Kotodama compiler and Rust contract preparation API. The 29 admissions include ordinary compiled entries, direct jumps, frame boundaries and independently signed controls that require execution-time checks. The 39 refusals cover the signer, signature, registered hash, selector, manifest projection, literal binding, frame size, callable root, metadata and instruction rules. To regenerate both streams from one Rust build, run the following command.
+
+```sh
+python3 conformance/executable/compare.py --kamotsu "$KAMOTSU" \
+  --ivm-rlib "$IVM_RLIB" --ivm-abi-rlib "$ABI_RLIB" --norito-rlib "$NORITO_RLIB" \
+  --iroha-crypto-rlib "$CRYPTO_RLIB" --iroha-allocation-rlib "$ALLOCATION_RLIB" \
+  --kotodama-lang-rlib "$KOTODAMA_RLIB"
+```
+
 ## Literal conformance
 
 The Rust oracle invokes `verify_contract_artifact_for_profile` on the original Kotodama tuple-return contract and its mutations, alongside the stock `LiteralDirectory`, pointer codec and nominal numeric decoders. It also checks genuine contracts with structured literals, raw programs under separately selected profiles and the maximum 1 MiB literal image. The checked native driver compares accepted coordinates and rejects invalid bindings and bytes.

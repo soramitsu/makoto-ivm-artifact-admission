@@ -1640,3 +1640,397 @@ fn empty_hint_lists_grant_no_state_access() {
     assert neither == BoolAccess::Unavailable && read == BoolAccess::Read;
     assert write == BoolAccess::Write && both == BoolAccess::Write;
 }
+
+// The signature payload projects the error catalog in original order. A
+// no-argument Unit call cannot refer to any of its variants in a type schema.
+fn error_identity(data: &[u8], value: Span) -> bool {
+    if value.end - value.start > 1024 {
+        return false;
+    }
+    let link = b"__kotodama_link_";
+    let mut i = value.start;
+    while i < value.end
+        decreases value.end - i
+    {
+        let c = data[i];
+        if !((c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || (c >= 48 && c <= 57)
+            || c == 95
+            || c == 58
+            || c == 47
+            || c == 64
+            || c == 46
+            || c == 45) {
+            return false;
+        }
+        if c == 95
+            && value.end - i >= link.len()
+            && same(&data, i, i + link.len(), &link, 0, link.len()) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn error_names(data: &[u8], records: &Fields, count: usize, variants: bool) -> bool {
+    let mut seen = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut previous = 0u64;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let row = match fields(&data, records.start[i], records.end[i], 2) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let name = match string_span(&data, &row, 0) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if variants {
+            if !identifier(&data, name, false) || row.end[1] - row.start[1] != 4 {
+                return false;
+            }
+            let code = match byteorder::read_uint(
+                &data,
+                row.start[1],
+                row.end[1],
+                4,
+                Endian::Little,
+            ) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if code <= previous {
+                return false;
+            }
+            previous = code;
+        } else if !error_identity(&data, name) {
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < i
+            decreases i - j
+        {
+            if same(&data, name.start, name.end, &data, seen.start[j], seen.end[j]) {
+                return false;
+            }
+            j += 1;
+        }
+        seen.start[i] = name.start;
+        seen.end[i] = name.end;
+        i += 1;
+    }
+    true
+}
+
+fn error_catalog(image: &[u8], cntr: &Fields, manifest: &[u8], signed: &Fields) -> bool {
+    let n = match listed_count(&image, &cntr, 11) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let errors = match listed_fields(&image, &cntr, 11, n) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if n == 0 {
+        let none = [0u8];
+        return equals(&manifest, &signed, 10, &none);
+    }
+    if !projected(&image, &cntr, 11, &manifest, &signed, 10)
+        || !error_names(&image, &errors, n, false) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let row = match fields(&image, errors.start[i], errors.end[i], 2) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let count = match listed_count(&image, &row, 1) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let variants = match listed_fields(&image, &row, 1, count) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if count == 0 || !error_names(&image, &variants, count, true) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn unit_projection(
+    image: &[u8],
+    cntr: &Fields,
+    manifest: &[u8],
+    signed: &Fields,
+    registered: &[u8; 32],
+) -> bool {
+    let code = match present(&manifest, &signed, 1) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let abi = program_header::abi_hash(Profile::C10AbiV1);
+    let empty = [0u8; 8];
+    let none = [0u8];
+    if !same(&manifest, code.start, code.end, &registered, 0, 32)
+        || !equals(&image, &cntr, 2, &abi)
+        || !projected(&image, &cntr, 0, &manifest, &signed, 0)
+        || !projected(&image, &cntr, 2, &manifest, &signed, 2)
+        || !projected(&image, &cntr, 1, &manifest, &signed, 3)
+        || !projected(&image, &cntr, 3, &manifest, &signed, 4)
+        || !equals(&image, &cntr, 3, &empty)
+        || !equals(&image, &cntr, 4, &none)
+        || !equals(&image, &cntr, 5, &empty)
+        || !equals(&image, &cntr, 6, &empty)
+        || !equals(&image, &cntr, 7, &empty)
+        || !equals(&image, &cntr, 10, &empty)
+        || !equals(&image, &cntr, 12, &empty)
+        || !equals(&image, &cntr, 13, &empty)
+        || !equals(&manifest, &signed, 5, &none)
+        || !equals(&manifest, &signed, 6, &empty)
+        || !equals(&manifest, &signed, 7, &empty)
+        || !projected(&image, &cntr, 10, &manifest, &signed, 9)
+        || !equals(&manifest, &signed, 11, &empty)
+        || !equals(&manifest, &signed, 12, &none)
+        || !equals(&manifest, &signed, 13, &none)
+        || !error_catalog(&image, &cntr, &manifest, &signed) {
+        return false;
+    }
+    let name = match string_span(&image, &cntr, 0) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let fingerprint = match string_span(&image, &cntr, 1) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if !identifier(&image, name, false) {
+        return false;
+    }
+    // The local compiler subset requires at least one visible ASCII byte.
+    let mut i = fingerprint.start;
+    while i < fingerprint.end
+        decreases fingerprint.end - i
+    {
+        if image[i] > 32 && image[i] < 127 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn public_unit(image: &[u8], entry: &Fields, call: &Fields) -> bool {
+    let empty = [0u8; 8];
+    let none = [0u8];
+    let ordinal = [0u8; 4];
+    let label = [1u8, 3, 2, 40, 41];
+    let schema = [1u8, 14, 13, 1, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0];
+    let complete = [1u8, 1, 1];
+    let arguments = [67u8, 83, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let results = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6];
+    equals(&image, &entry, 1, &ordinal)
+        && equals(&image, &entry, 2, &empty)
+        && equals(&image, &entry, 3, &none)
+        && equals(&image, &entry, 4, &label)
+        && equals(&image, &entry, 5, &schema)
+        && equals(&image, &entry, 6, &ordinal)
+        && equals(&image, &entry, 7, &empty)
+        && equals(&image, &entry, 8, &empty)
+        && (equals(&image, &entry, 9, &none) || equals(&image, &entry, 9, &complete))
+        && equals(&image, &entry, 10, &empty)
+        && equals(&image, &entry, 11, &empty)
+        && entry.end[12] - entry.start[12] == 8
+        && same(&image, entry.start[12], entry.end[12], &image, call.start[0], call.end[0])
+        && call.end[1] - call.start[1] == 4
+        && equals(&image, &call, 2, &arguments)
+        && equals(&image, &call, 3, &results)
+}
+
+fn unit_entry(
+    image: &[u8],
+    cntr: &Fields,
+    manifest: &[u8],
+    signed: &Fields,
+    selector: &[u8],
+    selector_size: usize,
+    after: usize,
+) -> Option<UnitInterface> {
+    let ep = match single(&image, &cntr, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let entry = match fields(&image, ep.start, ep.end, 13) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let row = match single(&image, &cntr, 9) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let call = match fields(&image, row.start, row.end, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !public_unit(&image, &entry, &call) {
+        return None;
+    }
+    let names = match present(&manifest, &signed, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&manifest, names);
+    let n = compact_record::count(&manifest, &mut r);
+    let projected = compact_record::field(&manifest, &mut r);
+    // Only the entry PC is omitted from the signed row. It remains bound by code_hash.
+    if n != 1
+        || !compact_record::done(&r)
+        || !same(&manifest, projected.start, projected.end, &image, ep.start, entry.end[11]) {
+        return None;
+    }
+    let name = match string_span(&image, &entry, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let hooks = b"hajimari|kaizen|";
+    if listed(&image, name, &hooks)
+        || !identifier(&image, name, true)
+        || !same(&image, name.start, name.end, &selector, 0, selector_size) {
+        return None;
+    }
+    let offset = match byteorder::read_uint(&image, call.start[0], call.end[0], 8, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let size = match byteorder::read_uint(&image, call.start[1], call.end[1], 4, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if offset >= 1048576 || offset % 4 != 0 || size > 4194304 || size % 16 != 0 {
+        return None;
+    }
+    Some(UnitInterface {
+        after_interface: after,
+        relative_pc: offset as usize,
+        frame_bytes: size as usize,
+    })
+}
+
+pub fn unit_interface(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<UnitInterface> {
+    let mut header = Header {
+        metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
+        header_len: 0,
+        vector_length: 0,
+        declares_contract: false,
+    };
+    let h = program_header::inspect(Profile::C10AbiV1, &image, used, &mut header);
+    if h != Status::Valid
+        || !header.declares_contract
+        || used < 96
+        || header.metadata.mode != 0
+        || header.metadata.cycles != 0 {
+        return None;
+    }
+    let length = match byteorder::read_uint(&image, 52, used, 4, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if length > (used - 56) as u64 || length < 40 {
+        return None;
+    }
+    let end = 56 + length as usize;
+    let schema_name = b"iroha.kotodama.EmbeddedContractInterfaceV1";
+    let interface = sha256::schema_hash(&schema_name);
+    let payload_name = b"iroha_data_model::smart_contract::manifest::ContractManifestSignaturePayload";
+    let schema = sha256::schema_hash(&payload_name);
+    if !frame_at(&image, 56, end, &interface) || !frame_at(&manifest, 0, signed_bytes, &schema) {
+        return None;
+    }
+    let cntr = match fields(&image, 96, end, 14) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let signed = match fields(&manifest, 40, signed_bytes, 14) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !unit_projection(&image, &cntr, &manifest, &signed, &registered) {
+        return None;
+    }
+    let domain = b"iroha:ivm:contract-artifact:v1\0";
+    let mut digest = blake2::start();
+    let prefix = blake2::update(&mut digest, &domain, 0, domain.len());
+    let complete = blake2::update(&mut digest, &image, 0, used);
+    let mut hash = blake2::finish(&digest);
+    hash[31] |= 1;
+    if !prefix
+        || !complete
+        || !same(&hash, 0, 32, &registered, 0, 32)
+        || !ed25519_dalek::verify_prime_order_prefix(&signer, &signature, &manifest, signed_bytes) {
+        return None;
+    }
+    unit_entry(&image, &cntr, &manifest, &signed, &selector, selector_size, end)
+}

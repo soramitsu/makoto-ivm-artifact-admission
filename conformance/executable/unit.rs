@@ -1,0 +1,302 @@
+//! Produce signed, compiler-built C10 Unit entry decisions with the public Rust verifier.
+use iroha_crypto::{Algorithm, KeyPair, PublicKey, Signature};
+use ivm_abi::{
+    IvmProfileId,
+    metadata::{EmbeddedContractInterfaceV1, ProgramMetadata, contract_code_hash},
+};
+use std::{
+    io::{self, Write},
+    sync::Arc,
+};
+const ABI: IvmProfileId = IvmProfileId::C10_ABI_V1;
+
+fn compile(name: &str, selector: &str) -> Vec<u8> {
+    let source = format!("seiyaku {name} {{ kotoage fn {selector}() authorize(anyone) {{}} }}");
+    kotodama_lang::compiler::Compiler::new()
+        .compile_source(&source)
+        .unwrap()
+}
+
+fn rewrite(image: &[u8], mutate: impl FnOnce(&mut EmbeddedContractInterfaceV1)) -> Vec<u8> {
+    let parsed = ProgramMetadata::parse_for_profile(image, ABI).unwrap();
+    let mut cntr = parsed.contract_interface.unwrap();
+    mutate(&mut cntr);
+    let s = parsed.literal_section.unwrap();
+    let mut out = cntr.encode_section_with_prefix(image[..48].to_vec());
+    let start = out.len();
+    out.extend(&image[s.start..s.data_end]);
+    let pad = (4 - out.len() % 4) % 4;
+    out[start + 8..start + 12].copy_from_slice(&(pad as u32).to_le_bytes());
+    out.resize(out.len() + pad, 0);
+    out.extend(&image[parsed.code_offset..]);
+    out
+}
+
+#[derive(Default)]
+struct Cases {
+    out: Vec<u8>,
+    yes: usize,
+    no: usize,
+}
+impl Cases {
+    fn size(&mut self, n: usize) {
+        self.out.extend(u32::try_from(n).unwrap().to_le_bytes());
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.size(b.len());
+        self.out.extend(b);
+    }
+    fn check(&mut self, label: &str, image: &[u8], selector: &str, want: bool) {
+        let verified = ivm::prepare_contract_for_profile(Arc::from(image), ABI);
+        let mut manifest = match &verified {
+            Ok(v) => v.manifest().clone(),
+            Err(_) => {
+                let original = compile("Sample", "run");
+                let valid = ivm::prepare_contract_for_profile(Arc::from(original), ABI).unwrap();
+                let mut m = valid.manifest().clone();
+                m.code_hash = Some(contract_code_hash(image));
+                m
+            }
+        };
+        let signer = KeyPair::from_seed(vec![33; 32], Algorithm::Ed25519);
+        let budget = iroha_allocation::AllocationBudget::new(10_485_760);
+        let _scratch = budget.try_reserve_bytes(8_388_608).unwrap();
+        let ctx = norito::core::DecodeBudgetContext::try_new_owned(
+            norito::DecodeLimits::new(16_384, 1_048_576, 16_384, 8_388_608, 256),
+            &budget,
+        )
+        .unwrap();
+        match label {
+            "other_fingerprint" => manifest.compiler_fingerprint = Some("other".to_owned()),
+            "other_seiyaku" => manifest.seiyaku_name = Some("Another".to_owned()),
+            "other_code" => manifest.code_hash = Some(contract_code_hash(b"other")),
+            "other_entry" => manifest.entrypoints.as_mut().unwrap()[0].name = "other".into(),
+            "other_states" => manifest.states = None,
+            "other_errors" => manifest.error_types = None,
+            _ => {}
+        }
+        let signed = manifest.try_signed(&ctx, 1_048_576, &signer).unwrap();
+        let proof = signed.provenance.as_ref().unwrap();
+        let mut frame = signed.signature_payload_bytes(&ctx, 1_048_576).unwrap();
+        let mut signature = proof.signature.payload().to_vec();
+        let mut public = proof.signer.to_bytes().1.to_vec();
+        let mut hash = contract_code_hash(image).as_ref().to_vec();
+        match label {
+            "other_key" => {
+                public = KeyPair::from_seed(vec![34; 32], Algorithm::Ed25519)
+                    .public_key()
+                    .to_bytes()
+                    .1
+                    .to_vec()
+            }
+            "signature" => signature[21] ^= 1,
+            "registered_hash" => hash[6] ^= 1,
+            "frame" => frame[45] ^= 1,
+            "frame_tail" => frame.push(0),
+            _ => {}
+        }
+        let key = PublicKey::from_bytes(Algorithm::Ed25519, &public).unwrap();
+        let accepted = verified.as_ref().is_ok_and(|v| {
+            v.entrypoint_pc(selector).is_some()
+                && v.manifest()
+                    .signature_payload_bytes(&ctx, 1_048_576)
+                    .unwrap()
+                    == frame
+                && Signature::from_bytes(&signature)
+                    .verify(&key, &frame)
+                    .is_ok()
+                && contract_code_hash(image).as_ref() == hash.as_slice()
+        });
+        assert_eq!(accepted, want, "{label}: {:?}", verified.as_ref().err());
+        self.out.push(if accepted { 3 } else { 4 });
+        self.bytes(image);
+        self.bytes(&frame);
+        self.out.extend(public);
+        self.out.extend(signature);
+        self.out.extend(hash);
+        self.bytes(selector.as_bytes());
+        if accepted {
+            self.yes += 1;
+            let loaded = verified.unwrap();
+            self.size(loaded.instruction_entry_pc() as usize);
+            self.size(loaded.entrypoint_pc(selector).unwrap() as usize);
+            self.size(loaded.contract_interface().callables[0].frame_bytes as usize);
+        } else {
+            self.no += 1;
+        }
+    }
+}
+
+fn main() -> io::Result<()> {
+    let mut cases = Cases::default();
+    let image = compile("Sample", "run");
+    let parsed = ProgramMetadata::parse_for_profile(&image, ABI).unwrap();
+    let offset = parsed.code_offset;
+    let last = image.len() - 4;
+    cases.check("compiler", &image, "run", true);
+    cases.check("another", &compile("Other", "go"), "go", true);
+    cases.check("missing", &image, "missing", false);
+    for label in [
+        "other_key",
+        "signature",
+        "registered_hash",
+        "frame",
+        "frame_tail",
+        "other_fingerprint",
+        "other_seiyaku",
+        "other_code",
+        "other_entry",
+        "other_states",
+        "other_errors",
+    ] {
+        cases.check(label, &image, "run", false);
+    }
+    let probes: [(&str, u32, bool); 13] = [
+        ("branch", 0x40000001, true),
+        ("branch_back", 0x40003fff, true),
+        ("branch_before", 0x40003ffb, false),
+        ("far_jump", 0x4a7fffff, false),
+        ("jump", 0x4a000001, true),
+        ("unlinked", 0x46000001, true),
+        ("unsupported_link", 0x46100001, false),
+        ("recursion", 0x46080000, false),
+        ("extra_root", 0x4b000001, false),
+        ("indirect", 0x48008000, false),
+        ("reserved", 0x01000001, false),
+        ("invalid_index", 0x35000001, false),
+        ("pointer_as_scalar", 0x34000000, false),
+    ];
+    for (label, word, ok) in probes {
+        let mut changed = image.clone();
+        changed[offset + 4..offset + 8].copy_from_slice(&word.to_le_bytes());
+        cases.check(label, &changed, "run", ok);
+    }
+    for (label, word) in [
+        ("unreachable_syscall", 0x60ff_ffffu32),
+        ("unreachable_indirect", 0x48000000),
+        ("bad_opcode", 0xff000000),
+    ] {
+        let mut changed = image.clone();
+        changed[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+        cases.check(label, &changed, "run", false);
+    }
+    for word in [0x20000000u32, 0x40003fff] {
+        let mut changed = image.clone();
+        changed[last..].copy_from_slice(&word.to_le_bytes());
+        cases.check("fallthrough", &changed, "run", false);
+    }
+    for i in [6, 18, 64, 111, parsed.literal_section.unwrap().start + 8] {
+        let mut changed = image.clone();
+        changed[i] ^= 1;
+        cases.check("corrupt", &changed, "run", false);
+    }
+    for (label, bytes, ok) in [
+        ("zero_frame", 0, true),
+        ("unaligned_frame", 1, false),
+        ("max_frame", 4 << 20, true),
+        ("excess_frame", (4 << 20) + 16, false),
+    ] {
+        cases.check(
+            label,
+            &rewrite(&image, |c| c.callables[0].frame_bytes = bytes),
+            "run",
+            ok,
+        );
+    }
+    cases.check(
+        "wrong_root",
+        &rewrite(&image, |c| c.callables[0].entry_pc = 0),
+        "run",
+        false,
+    );
+    cases.check(
+        "unaligned_entry",
+        &rewrite(&image, |c| {
+            c.callables[0].entry_pc = 2;
+            c.entrypoints[0].entry_pc = 2;
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "empty_errors",
+        &rewrite(&image, |c| c.error_types.clear()),
+        "run",
+        true,
+    );
+    cases.check(
+        "invalid_error_code",
+        &rewrite(&image, |c| c.error_types[0].variants[0].code = 0),
+        "run",
+        false,
+    );
+    cases.check(
+        "complete",
+        &rewrite(&image, |c| {
+            c.entrypoints[0].access_hints_complete = Some(true)
+        }),
+        "run",
+        true,
+    );
+    cases.check(
+        "missing_reasons",
+        &rewrite(&image, |c| {
+            c.entrypoints[0].access_hints_complete = Some(false)
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "empty_fingerprint",
+        &rewrite(&image, |c| c.compiler_fingerprint = "  ".to_owned()),
+        "run",
+        false,
+    );
+    cases.check(
+        "wrong_callable",
+        &rewrite(&image, |c| c.callables[0].results.nodes.clear()),
+        "run",
+        false,
+    );
+    // All of these independently signed images pass admission. Their execution
+    // outcomes depend on protected call-frame, stack and result-table checks.
+    for (label, index, word) in [
+        ("unwritten_result", 5, 0x2000_0000u32),
+        ("result_pointer", 6, 0x2057_4008),
+        ("nonzero_unit", 3, 0x20b0_0001),
+        ("uninitialized_stack", 2, 0x2000_0000),
+        ("link_low1", 3, 0x2008_4001),
+        ("link_low2", 3, 0x2008_4002),
+        ("link_next", 3, 0x2008_4004),
+        ("link_high", 3, 0x2308_7ffc),
+        ("sp_not_restored", 8, 0x20ff_c000),
+        ("sp_misaligned", 8, 0x20ff_c008),
+        ("sp_above", 8, 0x20ff_c020),
+        ("word_count_zero", 7, 0x2058_0000),
+        ("word_count_two", 7, 0x2058_0002),
+        ("read_before_result", 3, 0x30b3_0000),
+        ("write_after_result", 3, 0x3103_0008),
+        ("frame_below", 1, 0x20ff_ffe0),
+        ("clobber_r12", 3, 0x2060_0000),
+        ("clobber_r13", 3, 0x2068_0000),
+    ] {
+        let mut changed = image.clone();
+        let start = offset + 4 * index;
+        changed[start..start + 4].copy_from_slice(&word.to_le_bytes());
+        cases.check(label, &changed, "run", true);
+    }
+    cases.check(
+        "larger_frame",
+        &rewrite(&image, |c| c.callables[0].frame_bytes = 32),
+        "run",
+        true,
+    );
+    cases.out.push(0);
+    eprintln!(
+        "{} signed C10 contract decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}

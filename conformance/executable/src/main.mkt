@@ -64,6 +64,8 @@ fn accepted(image: &[u8], program: &c10_admission::Program) -> bool
     let data_end = size();
     if program.header != header
         || program.first != first
+        || program.entry_pc != first
+        || program.frame_bytes != 0
         || program.end != end
         || program.mode != mode
         || program.cycles != cycles
@@ -105,6 +107,83 @@ fn accepted(image: &[u8], program: &c10_admission::Program) -> bool
     missing == None && code == None
 }
 
+fn standalone(image: &mut [u8], cmd: u8) -> bool
+    uses io
+{
+    let p = profile(byte());
+    let used = size();
+    if used > image.len() {
+        return false;
+    }
+    fill(&mut image, used);
+    let program = c10_admission::admit(p, &image, used);
+    match program {
+        None => cmd == 2,
+        Some(v) => { if cmd != 1 { false } else { accepted(&image, &v) } }
+    }
+}
+
+fn contract(image: &mut [u8], cmd: u8) -> bool
+    uses io
+{
+    let mut manifest = [0u8; 4096];
+    let mut signer = [0u8; 32];
+    let mut signature = [0u8; 64];
+    let mut registered = [0u8; 32];
+    let mut selector = [0u8; 64];
+    let used = size();
+    if used > image.len() {
+        return false;
+    }
+    fill(&mut image, used);
+    let n = size();
+    if n > manifest.len() {
+        return false;
+    }
+    fill(&mut manifest, n);
+    fill(&mut signer, 32);
+    fill(&mut signature, 64);
+    fill(&mut registered, 32);
+    let name = size();
+    if name > selector.len() {
+        return false;
+    }
+    fill(&mut selector, name);
+    let loaded = c10_admission::unit(
+        &image,
+        used,
+        &manifest,
+        n,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        name,
+    );
+    let generic = c10_admission::admit(Profile::C10AbiV1, &image, used);
+    if generic != None {
+        return false;
+    }
+    match loaded {
+        None => cmd == 4,
+        Some(v) => {
+            if cmd != 3 {
+                return false;
+            }
+            let first = size();
+            let entry = size();
+            let frame = size();
+            v.first == first
+                && v.entry_pc == entry
+                && v.frame_bytes == frame
+                && v.mode == 0
+                && v.cycles == 0
+                && v.header == 48
+                && v.end == used - 48
+        }
+    }
+}
+
 fn compare(image: &mut [u8]) -> u8
     uses io
 {
@@ -114,17 +193,12 @@ fn compare(image: &mut [u8]) -> u8
         decreases 20000 - number
     {
         number += 1;
-        let p = profile(byte());
-        let used = size();
-        if used > image.len() {
-            return 2;
+        let mut good = false;
+        if cmd <= 2 {
+            good = standalone(&mut image, cmd);
+        } else {
+            good = contract(&mut image, cmd);
         }
-        fill(&mut image, used);
-        let program = c10_admission::admit(p, &image, used);
-        let good = match program {
-            None => cmd == 2,
-            Some(v) => { if cmd != 1 { false } else { accepted(&image, &v) } }
-        };
         if !good {
             print_uint(number as u64);
             return 1;

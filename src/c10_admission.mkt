@@ -1,3 +1,4 @@
+use literal_admission::LiteralStatus;
 use byteorder::Endian;
 use literal_admission::Section;
 use program_header::Metadata;
@@ -68,6 +69,8 @@ pub fn admit(profile: Profile, image: &[u8], used: usize) -> Option<Program> {
     Some(Program {
         header: 48,
         first: section.code_start - 48,
+        entry_pc: section.code_start - 48,
+        frame_bytes: 0,
         end: used - 48,
         cycles: cycles,
         mode: image[6],
@@ -218,4 +221,130 @@ fn debug_prefix_preserves_guest_literal_addresses() {
             assert false;
         }
     }
+}
+
+// The signed displacement counts 4-byte words from this instruction.
+// Compare magnitudes against available whole words before subtracting.
+fn lands(bits: u32, width: u32, index: usize, words: usize) -> bool {
+    let range = 1u32 << width;
+    let raw = bits & (range - 1);
+    if raw >= range / 2 {
+        ((range - raw) as usize) <= index
+    } else {
+        (raw as usize) < words - index
+    }
+}
+
+fn protected_words(image: &[u8], start: usize, used: usize) -> bool {
+    if start >= used || used > image.len() || (used - start) % 4 != 0 {
+        return false;
+    }
+    let words = (used - start) / 4;
+    let mut i: usize = 0;
+    while i < words
+        decreases words - i
+    {
+        let pc = start + 4 * i;
+        let op = image[pc + 3];
+        let args = (image[pc] as u32)
+            | ((image[pc + 1] as u32) << 8)
+            | ((image[pc + 2] as u32) << 16);
+        // No syscall or second callable can enter this no-effect profile.
+        if op == 0x60 || op == 0x4b || !instruction(Profile::C10AbiV1, op, args) {
+            return false;
+        }
+        if op == 0x48 {
+            if args != 0x004000 {
+                return false;
+            }
+        } else if op == 0x4a {
+            if !lands(args, 24, i, words) {
+                return false;
+            }
+        } else if op == 0x46 {
+            if args >> 19 != 0 || !lands(args, 19, i, words) {
+                return false;
+            }
+        } else if op != 0x49 {
+            // All non-terminal, non-jump words need a fallthrough. This also
+            // excludes an unreachable trailing word without a successor.
+            if i + 1 >= words || (op >= 0x40 && op <= 0x45 && !lands(args, 14, i, words)) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn unit(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<Program> {
+    let bound = contract_binding::unit_interface(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+    );
+    let call = match bound {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut section = Section { count: 0, data_start: 0, data_end: 0, code_start: 0 };
+    let status = literal_admission::check(
+        Profile::C10AbiV1,
+        &image,
+        used,
+        call.after_interface,
+        &mut section,
+    );
+    if status != LiteralStatus::Checked
+        || call.relative_pc >= used - section.code_start
+        || !protected_words(&image, section.code_start, used) {
+        return None;
+    }
+    let first = section.code_start - 48;
+    Some(Program {
+        header: 48,
+        first: first,
+        entry_pc: first + call.relative_pc,
+        frame_bytes: call.frame_bytes,
+        end: used - 48,
+        cycles: 0,
+        mode: 0,
+        count: section.count,
+        directory: call.after_interface,
+        data_end: section.data_end,
+    })
+}
+
+#[test]
+fn single_callable_checks_even_unreachable_words() {
+    let mut code = [0u8, 0, 0, 0x49, 0xff, 0x3f, 0, 0x40, 0, 0x40, 0, 0x48];
+    let ok = protected_words(&code, 0, 12);
+    let missing = protected_words(&code, 0, 8);
+    code[4] = 0xfe;
+    let prior = protected_words(&code, 0, 12);
+    code[4] = 0xff;
+    code[9] = 0x80;
+    let indirect = protected_words(&code, 0, 12);
+    code[9] = 0x40;
+    code[7] = 0x4b;
+    let linked = protected_words(&code, 0, 12);
+    assert ok && !missing && !prior && !indirect && !linked;
 }
