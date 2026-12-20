@@ -254,6 +254,7 @@ fn permitted(services: Services, number: u32) -> bool {
         Services::Integer => number == 0xe0 || (number >= 0x10104 && number <= 0x1010f),
         Services::StateReader => number == 0x10031 || number == 0x10032,
         Services::StateWriter => number == 2
+            || number == 4
             || (number >= 0x50 && number <= 0x52)
             || (number >= 0x10031 && number <= 0x10033)
             || (number >= 0x10100 && number <= 0x1011a)

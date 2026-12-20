@@ -901,6 +901,11 @@ fn writer_cases() -> io::Result<()> {
         include_bytes!("state-math-address.to").as_slice(),
         include_bytes!("state-int-pointer.to").as_slice(),
         include_bytes!("state-decimal-pointer.to").as_slice(),
+        include_bytes!("state-multi-hints.to").as_slice(),
+        include_bytes!("state-multi-cycle.to").as_slice(),
+        include_bytes!("state-multi-contract-abort.to").as_slice(),
+        include_bytes!("state-multi-fee-read.to").as_slice(),
+        include_bytes!("state-multi-foreign-get.to").as_slice(),
     ] {
         cases.check("typed", image, "run", true);
         cases.check("signature", image, "run", false);
