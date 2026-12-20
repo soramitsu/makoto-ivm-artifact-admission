@@ -67,6 +67,7 @@ pub fn admit(profile: Profile, image: &[u8], used: usize) -> Option<Program> {
         }
     };
     Some(Program {
+        needs_context: false,
         header: 48,
         first: section.code_start - 48,
         entry_pc: section.code_start - 48,
@@ -248,6 +249,14 @@ enum Services {
     StateWriter,
 }
 
+pub fn identity_service(number: u32) -> bool {
+    number == 0xa4 || (number >= 0x10023 && number <= 0x10025) || number == 0x10027
+}
+
+fn clock_service(number: u32) -> bool {
+    number == 0xa8 || number == 0x10021 || number == 0x10022
+}
+
 // The signed shape determines which subset of the contract ABI can run.
 fn permitted(services: Services, number: u32) -> bool {
     match services {
@@ -256,6 +265,9 @@ fn permitted(services: Services, number: u32) -> bool {
         Services::StateReader => number == 0x10031 || number == 0x10032,
         Services::MapReader => number == 0x10033 || number == 0x10038,
         Services::StateWriter => number == 2
+            || clock_service(number)
+            || identity_service(number)
+            || number == 0x5f
             || number == 4
             || (number >= 0x50 && number <= 0x52)
             || (number >= 0x10031 && number <= 0x10033)
@@ -266,10 +278,11 @@ fn permitted(services: Services, number: u32) -> bool {
     }
 }
 
-fn protected_words(image: &[u8], start: usize, used: usize, services: Services) -> bool {
+fn protected_scan(image: &[u8], start: usize, used: usize, services: Services) -> Option<bool> {
     if start >= used || used > image.len() || (used - start) % 4 != 0 {
-        return false;
+        return None;
     }
+    let mut context = false;
     let words = (used - start) / 4;
     let mut i: usize = 0;
     while i < words
@@ -280,34 +293,41 @@ fn protected_words(image: &[u8], start: usize, used: usize, services: Services) 
         let args = (image[pc] as u32)
             | ((image[pc + 1] as u32) << 8)
             | ((image[pc + 2] as u32) << 16);
-        if op == 0x60 && !permitted(services, args) {
-            return false;
+        if op == 0x60 {
+            if !permitted(services, args) {
+                return None;
+            }
+            context = context || clock_service(args) || identity_service(args);
         }
         if op == 0x4b || !instruction(Profile::C10AbiV1, op, args, true) {
-            return false;
+            return None;
         }
         if op == 0x48 {
             if args != 0x004000 {
-                return false;
+                return None;
             }
         } else if op == 0x4a {
             if !lands(args, 24, i, words) {
-                return false;
+                return None;
             }
         } else if op == 0x46 {
             if args >> 19 != 0 || !lands(args, 19, i, words) {
-                return false;
+                return None;
             }
         } else if op != 0x49 {
             // All non-terminal, non-jump words need a fallthrough. This also
             // excludes an unreachable trailing word without a successor.
             if i + 1 >= words || (op >= 0x40 && op <= 0x45 && !lands(args, 14, i, words)) {
-                return false;
+                return None;
             }
         }
         i += 1;
     }
-    true
+    Some(context)
+}
+
+fn protected_words(image: &[u8], start: usize, used: usize, services: Services) -> bool {
+    protected_scan(&image, start, used, services) != None
 }
 
 pub fn unit(
@@ -452,11 +472,15 @@ fn checked_call(
     } else {
         selected
     };
-    if status != LiteralStatus::Checked
-        || call.relative_pc >= used - section.code_start
-        || !protected_words(&image, section.code_start, used, services) {
+    if status != LiteralStatus::Checked || call.relative_pc >= used - section.code_start {
         return None;
     }
+    let context = match protected_scan(&image, section.code_start, used, services) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let first = section.code_start - 48;
     let cycles = match byteorder::read_uint(&image, 7, used, 8, Endian::Little) {
         Some(v) => v,
@@ -465,6 +489,7 @@ fn checked_call(
         }
     };
     Some(Program {
+        needs_context: context,
         header: 48,
         first: first,
         entry_pc: first + call.relative_pc,
@@ -554,6 +579,20 @@ fn state_reader_is_explicit_and_excludes_effects_even_after_halt() {
 }
 
 #[test]
+fn clock_services_require_the_invocation_profile() {
+    let mut code = [0x21u8, 0, 1, 0x60, 0, 0x40, 0, 0x48];
+    let height = protected_scan(&code, 0, 8, Services::StateWriter);
+    let pure = protected_words(&code, 0, 8, Services::Pure);
+    code[0] = 0x22;
+    let time = protected_scan(&code, 0, 8, Services::StateWriter);
+    code[0] = 0xa8;
+    let gap = protected_words(&code, 0, 8, Services::StateWriter);
+    code[2] = 0;
+    let now = protected_scan(&code, 0, 8, Services::StateWriter);
+    assert height == Some(true) && time == Some(true) && now == Some(true) && !pure && !gap;
+}
+
+#[test]
 fn state_writer_numeric_services_are_bounded() {
     let allow10100 = permitted(Services::StateWriter, 0x10100);
     assert allow10100;
@@ -614,4 +653,35 @@ fn map_reader_uses_the_two_range_calls_without_state_writes() {
     let del = permitted(Services::MapReader, 0x52);
     let scalar = permitted(Services::StateReader, 0x10038);
     assert count && scan && !has && !set && !del && !scalar;
+}
+
+#[test]
+fn deployed_identity_requires_a_frame_even_after_a_halt() {
+    let mut code = [0u8, 0, 0, 0x49, 0x5f, 0, 0, 0x60, 0, 0x40, 0, 0x48];
+    let comparison = protected_scan(&code, 0, 12, Services::StateWriter);
+    assert comparison == Some(false);
+    let calls = [0xa4u8, 0x23, 0x24, 0x25, 0x27];
+    let mut i = 0usize;
+    while i < calls.len()
+        decreases calls.len() - i
+    {
+        code[4] = calls[i];
+        code[6] = if i == 0 { 0u8 } else { 1u8 };
+        let writer = protected_scan(&code, 0, 12, Services::StateWriter);
+        let reader = protected_scan(&code, 0, 12, Services::StateReader);
+        let map = protected_scan(&code, 0, 12, Services::MapReader);
+        let pure = protected_scan(&code, 0, 12, Services::Pure);
+        let integer = protected_scan(&code, 0, 12, Services::Integer);
+        assert writer == Some(true)
+            && reader == None
+            && map == None
+            && pure == None
+            && integer == None;
+        i += 1;
+    }
+    code[4] = 0x26;
+    let arguments = protected_scan(&code, 0, 12, Services::StateWriter);
+    code[4] = 0x28;
+    let normalize = protected_scan(&code, 0, 12, Services::StateWriter);
+    assert arguments == None && normalize == None;
 }

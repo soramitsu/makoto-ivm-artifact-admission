@@ -12,6 +12,9 @@ use program_header::Profile;
 /// the complete initialized prefix and these coordinates unchanged.
 #[derive(Copy)]
 pub struct Program {
+    /// A deployed clock or identity call anywhere in the protected code requires
+    /// a complete authenticated invocation frame, before execution.
+    pub needs_context: bool,
     pub header: usize,
     pub first: usize,
     pub entry_pc: usize,
@@ -128,12 +131,23 @@ pub fn state_reader(
     selector_size: usize,
 ) -> Option<Program>;
 
+/// Identity returning SCALLs of the deployed current contract host.
+/// SYSVAR_AUTHORITY in a standalone DefaultHost retains its null behavior.
+pub fn identity_service(number: u32) -> bool;
+
 /// Authenticate a State writer with one to sixteen scalars or a single
 /// Boolean-key map with a scalar value following the signed projection
 /// rules of contract_binding::state_writer_interface. Retain its signed
-/// public cycle bound. Allow ABORT (0x02), CONTRACT_ABORT (0x04), STATE_GET,
+/// public cycle bound. The writer can read the block height (0x10021)
+/// and transaction time in milliseconds (0x10022 and 0xa8) from the invocation
+/// host, as in the Rust block-clock probe. Allow ABORT (0x02), CONTRACT_ABORT (0x04), STATE_GET,
 /// STATE_SET, STATE_DEL (0x50 through 0x52), STATE_HAS, STATE_LEN and STATE_COUNT
-/// (0x10031 through 0x10033). The signed typed guests at 07ff34887b
+/// (0x10031 through 0x10033). Deployed writers may also compare TLVs
+/// (0x5f) and read GET_AUTHORITY (0xa4), SYSVAR_AUTHORITY (0x10023),
+/// SYSVAR_CONTRACT_ADDRESS (0x10024), SYSVAR_ENTRYPOINT (0x10025)
+/// and SYSVAR_CONTRACT_SUBJECT (0x10027). Check every word, including
+/// unreachable calls. A contract using these clock or identity services requires
+/// an authenticated current frame. The signed typed guests at 07ff34887b
 /// also exercise the Int (0x10100..0x1011a) and Decimal (0x10120..0x10130)
 /// services, Quantity conversion from Int (0x10140) and Quantity subtraction
 /// (0x10144) with the usual staged gas charges. COUNT requires an authenticated inventory

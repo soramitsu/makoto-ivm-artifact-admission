@@ -5,3 +5,12 @@ pub fn schema() -> [u8; 16];
 
 /// Write the archived baseline typed frame of a Single Ed25519 AccountId.
 pub fn encode(key: [u8; 32], out: &mut [u8]) -> Option<usize>;
+
+/// Account ID commitments §6.10. Commit the one authenticated canonical
+/// ContractAddress literal as the sole protocol subject field.
+pub fn protocol_subject(address: &[u8; 60]) -> Option<[u8; 50]>;
+
+/// Canonical current AccountId from CoreHost::encode_norito_payload.
+/// AccountId has no compact field lengths. The frame writes fixed flags
+/// and a 58-byte bare payload for both singles and protocol subjects.
+pub fn encode_current(id: &[u8; 50], out: &mut [u8]) -> Option<usize>;
