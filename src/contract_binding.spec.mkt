@@ -63,8 +63,9 @@ pub fn select_arguments(
     arguments: &mut Arguments,
 ) -> Binding;
 
-/// After select or select_arguments succeeds on the same image, recover the single
-/// scalar state name if declared. Selection compares its one-node CNTR type to the
+/// After select, select_arguments or C10 state_reader_interface succeeds on
+/// the same image, recover the single scalar state name if declared. The CNTR
+/// marker begins at offset 48 for C10 or 49 for the baseline profile. Selection compares its one-node CNTR type to the
 /// signed manifest spelling and checks that every entry hint is the wildcard or a
 /// state: key (see Entry hints below).
 /// Empty state declarations continue to require a complete empty access set.
@@ -237,6 +238,29 @@ pub struct PublicInterface {
 /// callable schemas to the original signed projection. The call owner still
 /// validates the schema-bound argument record and enforces canonical results.
 pub fn public_interface(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<PublicInterface>;
+
+/// Opt in to a signed public Unit Kotoage with no arguments and one Bool
+/// state. Bind the original state name and type to the signed projection.
+/// Rust a1fce15b31 validates the name in the value namespace, so "amount" is
+/// legal. Require complete hints, each either "*" or prefixed "state:".
+/// Under entrypoint_claim_covers_access, a key of either class in either
+/// list covers a state read. Its suffix need not match the declaration.
+/// This profile requires at least one such key. Other hints and incomplete
+/// reporting remain unsupported. A write hint does not permit an actual
+/// write. Confirm the instruction policy separately with c10_admission.
+/// The owner authenticates the namespace and checks the actual StatePath
+/// against scalar_name at execution time.
+pub fn state_reader_interface(
     image: &[u8],
     used: usize,
     manifest: &[u8],

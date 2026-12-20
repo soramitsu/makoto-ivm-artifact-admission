@@ -102,3 +102,24 @@ pub fn public_call(
     selector: &[u8],
     selector_size: usize,
 ) -> Option<Program>;
+
+/// Opt in to the read-only public Unit Kotoage specified by
+/// contract_binding::state_reader_interface. Apply the same typed literal,
+/// direct target and protected return checks as unit. Admit only STATE_HAS
+/// (0x10031) and STATE_LEN (0x10032) as host calls, including unreachable
+/// code. Ordinary public_call, unit and standalone admission exclude them.
+/// The caller must authenticate the opening state in the contract namespace
+/// and compare each canonical StatePath to the declared scalar name returned
+/// by contract_binding::scalar_name(image, program.directory). A read hint
+/// neither supplies a value nor establishes its absence.
+pub fn state_reader(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<Program>;

@@ -128,6 +128,55 @@ fn standalone(image: &mut [u8], cmd: u8) -> bool
     }
 }
 
+fn check_reader(image: &[u8], used: usize, cmd: u8, reader: Option<c10_admission::Program>) -> bool
+    uses io
+{
+    let v = match reader {
+        Some(v) => v,
+        None => {
+            return cmd == 14;
+        }
+    };
+    if cmd != 13 {
+        return false;
+    }
+    let first = size();
+    let entry = size();
+    let frame = size();
+    let n = size();
+    let name = match contract_binding::scalar_name(&image, v.directory) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if n == 0 || name.end > v.directory || name.end - name.start != n {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let expected = byte();
+        if image[name.start + i] != expected {
+            return false;
+        }
+        i += 1;
+    }
+    !v.bool_result
+        && !v.int_result
+        && v.argument_words == 0
+        && v.schema_start == 0
+        && v.schema_end == 0
+        && v.first == first
+        && v.entry_pc == entry
+        && v.frame_bytes == frame
+        && v.mode == 0
+        && v.cycles == 0
+        && v.header == 48
+        && v.end == used - 48
+}
+
 fn contract(image: &mut [u8], cmd: u8) -> bool
     uses io
 {
@@ -165,6 +214,17 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
         &selector,
         name,
     );
+    let reader = c10_admission::state_reader(
+        &image,
+        used,
+        &manifest,
+        n,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        name,
+    );
     let unit = c10_admission::unit(
         &image,
         used,
@@ -181,6 +241,15 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
     }
     let generic = c10_admission::admit(Profile::C10AbiV1, &image, used);
     if generic != None {
+        return false;
+    }
+    if cmd == 13 || cmd == 14 {
+        if loaded != None {
+            return false;
+        }
+        return check_reader(&image, used, cmd, reader);
+    }
+    if reader != None {
         return false;
     }
     match loaded {

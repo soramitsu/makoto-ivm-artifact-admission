@@ -37,6 +37,7 @@ struct Cases {
     result: Option<&'static str>,
     multi_bool: bool,
     mixed: bool,
+    reader: bool,
     out: Vec<u8>,
     yes: usize,
     no: usize,
@@ -54,7 +55,9 @@ impl Cases {
         let mut manifest = match &verified {
             Ok(v) => v.manifest().clone(),
             Err(_) => {
-                let original = if self.result == Some("int") {
+                let original = if self.reader {
+                    STATE_READER.to_vec()
+                } else if self.result == Some("int") {
                     integer("kotoage", "value")
                 } else if self.result == Some("bool") {
                     boolean("kotoage", "bool flag", "flag")
@@ -66,10 +69,13 @@ impl Cases {
                 m.code_hash = Some(contract_code_hash(image));
                 // Bind malformed typed descriptors to their own projection so
                 // the signature alone cannot account for admission refusal.
-                if self.result.is_some()
+                if (self.reader || self.result.is_some())
                     && let Ok(parsed) = ProgramMetadata::parse_for_profile(image, ABI)
                     && let Some(cntr) = parsed.contract_interface
                 {
+                    if self.reader {
+                        m.states.as_mut().unwrap()[0].name = cntr.states[0].name.clone();
+                    }
                     m.entrypoints = Some(
                         cntr.entrypoints
                             .iter()
@@ -100,6 +106,9 @@ impl Cases {
                 manifest.entrypoints.as_mut().unwrap()[0].return_type = Some("()".into())
             }
             "other_states" => manifest.states = None,
+            "other_state_name" => manifest.states.as_mut().unwrap()[0].name = "head".into(),
+            "other_state_type" => manifest.states.as_mut().unwrap()[0].type_name = "int".into(),
+            "other_read_key" => manifest.entrypoints.as_mut().unwrap()[0].read_keys[0] = "*".into(),
             "other_errors" => manifest.error_types = None,
             _ => {}
         }
@@ -138,6 +147,7 @@ impl Cases {
         assert_eq!(accepted, want, "{label}: {:?}", verified.as_ref().err());
         let positive = match self.result {
             Some(_) if self.mixed => 11,
+            None if self.reader => 13,
             None => 3,
             Some("bool") if self.multi_bool => 9,
             Some("bool") => 5,
@@ -159,6 +169,9 @@ impl Cases {
             self.size(loaded.entrypoint_pc(selector).unwrap() as usize);
             let call = &loaded.contract_interface().callables[0];
             self.size(call.frame_bytes as usize);
+            if self.reader {
+                self.bytes(loaded.contract_interface().states[0].name.as_bytes());
+            }
             if let Some(ty) = self.result {
                 self.size(call.argument_word_count().unwrap());
                 let entry = loaded.entrypoint_descriptor(selector).unwrap();
@@ -697,7 +710,95 @@ fn mixed_cases() -> io::Result<()> {
     io::stdout().write_all(&cases.out)
 }
 
+// Direct-path StateProbe from the Rust --contract-state execution capture.
+// Rebind its complete signed projection for each descriptor mutation.
+const STATE_READER: &[u8] = include_bytes!("state-reader-a1fce15b31.to");
+
+fn reader_cases() -> io::Result<()> {
+    let mut cases = Cases {
+        reader: true,
+        ..Cases::default()
+    };
+    let original = STATE_READER;
+    cases.check("has_len", original, "run", true);
+    for (key, write, accepted) in [
+        ("*", false, true),
+        ("*", true, true),
+        ("state:other", false, true),
+        ("state:balance/subkey", true, true),
+        ("state:", false, true),
+        ("", false, false),
+        ("   ", true, false),
+        ("balance", false, false),
+        ("ledger:account", true, false),
+    ] {
+        let image = rewrite(original, |c| {
+            let e = &mut c.entrypoints[0];
+            e.read_keys.clear();
+            if write {
+                e.write_keys.push(key.into());
+            } else {
+                e.read_keys.push(key.into());
+            }
+        });
+        cases.check(key, &image, "run", accepted);
+    }
+    for (name, accepted) in [
+        ("amount", true),
+        ("other", true),
+        ("int", false),
+        ("", false),
+    ] {
+        // Admission checks a hint's access class. Exact StatePath matching
+        // against the declared name is an execution-time obligation.
+        let image = rewrite(original, |c| c.states[0].name = name.into());
+        cases.check("renamed_state", &image, "run", accepted);
+    }
+    cases.check(
+        "uncovered",
+        &rewrite(original, |c| c.entrypoints[0].read_keys.clear()),
+        "run",
+        false,
+    );
+    cases.check("other_selector", original, "absent", false);
+    for label in [
+        "other_states",
+        "other_state_name",
+        "other_state_type",
+        "other_read_key",
+        "other_entry",
+        "other_key",
+        "signature",
+        "registered_hash",
+    ] {
+        cases.check(label, original, "run", false);
+    }
+    let parsed = ProgramMetadata::parse_for_profile(original, ABI).unwrap();
+    for (label, number) in [
+        ("unreported_write", ivm::syscalls::SYSCALL_STATE_SET),
+        ("unreported_delete", ivm::syscalls::SYSCALL_STATE_DEL),
+        ("unknown", 0xffffff),
+    ] {
+        let mut changed = original.to_vec();
+        let at = parsed.code_offset + 4;
+        let word = ivm_abi::encoding::wide::encode_scall(number);
+        changed[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        cases.check(label, &changed, "run", false);
+    }
+    cases.out.push(0);
+    eprintln!(
+        "{} signed state reader decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}
+
 fn main() -> io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--state-reader") {
+        return reader_cases();
+    }
     if std::env::args().nth(1).as_deref() == Some("--mixed") {
         return mixed_cases();
     }

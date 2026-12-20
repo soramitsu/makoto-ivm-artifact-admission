@@ -5,9 +5,9 @@ use program_header::Metadata;
 
 // C10 wide instructions use a high opcode byte and 24 operand bits.
 // All register fields are five bits, so every encoded register is in range.
-fn instruction(profile: Profile, op: u8, operands: u32) -> bool {
+fn instruction(profile: Profile, op: u8, operands: u32, contract: bool) -> bool {
     if op == 0x60 {
-        return baseline_surface::allows_for_profile(profile, operands, false);
+        return baseline_surface::allows_for_profile(profile, operands, contract);
     }
     if op == 0x49 {
         return operands == 0;
@@ -55,7 +55,7 @@ pub fn admit(profile: Profile, image: &[u8], used: usize) -> Option<Program> {
         let operands = (image[pc] as u32)
             | ((image[pc + 1] as u32) << 8)
             | ((image[pc + 2] as u32) << 16);
-        if !instruction(profile, image[pc + 3], operands) {
+        if !instruction(profile, image[pc + 3], operands, false) {
             return None;
         }
         pc += 4;
@@ -240,7 +240,22 @@ fn lands(bits: u32, width: u32, index: usize, words: usize) -> bool {
     }
 }
 
-fn protected_words(image: &[u8], start: usize, used: usize, integer: bool) -> bool {
+enum Services {
+    Pure,
+    Integer,
+    StateReader,
+}
+
+// The signed shape determines which subset of the contract ABI can run.
+fn permitted(services: Services, number: u32) -> bool {
+    match services {
+        Services::Pure => false,
+        Services::Integer => number == 0xe0 || (number >= 0x10104 && number <= 0x1010f),
+        Services::StateReader => number == 0x10031 || number == 0x10032,
+    }
+}
+
+fn protected_words(image: &[u8], start: usize, used: usize, services: Services) -> bool {
     if start >= used || used > image.len() || (used - start) % 4 != 0 {
         return false;
     }
@@ -254,12 +269,10 @@ fn protected_words(image: &[u8], start: usize, used: usize, integer: bool) -> bo
         let args = (image[pc] as u32)
             | ((image[pc + 1] as u32) << 8)
             | ((image[pc + 2] as u32) << 16);
-        // The compiler publishes the operand TLV before checked Int negation.
-        // Keep the allowlist independent of the broader standalone ABI.
-        if op == 0x60 && (!integer || (args != 0xe0 && (args < 0x10104 || args > 0x1010f))) {
+        if op == 0x60 && !permitted(services, args) {
             return false;
         }
-        if op == 0x4b || !instruction(Profile::C10AbiV1, op, args) {
+        if op == 0x4b || !instruction(Profile::C10AbiV1, op, args, true) {
             return false;
         }
         if op == 0x48 {
@@ -340,6 +353,40 @@ pub fn public_call(
         &selector,
         selector_size,
     );
+    checked_call(&image, used, bound, false)
+}
+
+pub fn state_reader(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<Program> {
+    let bound = contract_binding::state_reader_interface(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+    );
+    checked_call(&image, used, bound, true)
+}
+
+fn checked_call(
+    image: &[u8],
+    used: usize,
+    bound: Option<contract_binding::PublicInterface>,
+    reader: bool,
+) -> Option<Program> {
     let call = match bound {
         Some(v) => v,
         None => {
@@ -354,10 +401,16 @@ pub fn public_call(
         call.after_interface,
         &mut section,
     );
-    let numeric = call.int_result || call.integer_mask != 0;
+    let services = if reader {
+        Services::StateReader
+    } else if call.int_result || call.integer_mask != 0 {
+        Services::Integer
+    } else {
+        Services::Pure
+    };
     if status != LiteralStatus::Checked
         || call.relative_pc >= used - section.code_start
-        || !protected_words(&image, section.code_start, used, numeric) {
+        || !protected_words(&image, section.code_start, used, services) {
         return None;
     }
     let first = section.code_start - 48;
@@ -383,46 +436,69 @@ pub fn public_call(
 #[test]
 fn single_callable_checks_even_unreachable_words() {
     let mut code = [0u8, 0, 0, 0x49, 0xff, 0x3f, 0, 0x40, 0, 0x40, 0, 0x48];
-    let ok = protected_words(&code, 0, 12, false);
-    let missing = protected_words(&code, 0, 8, false);
+    let ok = protected_words(&code, 0, 12, Services::Pure);
+    let missing = protected_words(&code, 0, 8, Services::Pure);
     code[4] = 0xfe;
-    let prior = protected_words(&code, 0, 12, false);
+    let prior = protected_words(&code, 0, 12, Services::Pure);
     code[4] = 0xff;
     code[9] = 0x80;
-    let indirect = protected_words(&code, 0, 12, false);
+    let indirect = protected_words(&code, 0, 12, Services::Pure);
     code[9] = 0x40;
     code[7] = 0x4b;
-    let linked = protected_words(&code, 0, 12, false);
+    let linked = protected_words(&code, 0, 12, Services::Pure);
     assert ok && !missing && !prior && !indirect && !linked;
 }
 
 #[test]
 fn signed_integer_calls_exclude_other_abi_operations_even_after_halt() {
     let mut code = [0u8, 0, 0, 0x49, 0xe0, 0, 0, 0x60, 0, 0x40, 0, 0x48];
-    let publish = protected_words(&code, 0, 12, true);
-    let other_publish = protected_words(&code, 0, 12, false);
+    let publish = protected_words(&code, 0, 12, Services::Integer);
+    let other_publish = protected_words(&code, 0, 12, Services::Pure);
     code[4] = 0x50;
-    let state = protected_words(&code, 0, 12, true);
+    let state = protected_words(&code, 0, 12, Services::Integer);
     code[4] = 0xf0;
-    let allocate = protected_words(&code, 0, 12, true);
+    let allocate = protected_words(&code, 0, 12, Services::Integer);
     code[4] = 3;
     code[5] = 1;
     code[6] = 1;
-    let narrowing = protected_words(&code, 0, 12, true);
+    let narrowing = protected_words(&code, 0, 12, Services::Integer);
     code[4] = 4;
-    let negate = protected_words(&code, 0, 12, true);
-    let other_negate = protected_words(&code, 0, 12, false);
-    let no_successor = protected_words(&code, 0, 8, true);
+    let negate = protected_words(&code, 0, 12, Services::Integer);
+    let other_negate = protected_words(&code, 0, 12, Services::Pure);
+    let no_successor = protected_words(&code, 0, 8, Services::Integer);
     code[4] = 9;
-    let remainder = protected_words(&code, 0, 12, true);
+    let remainder = protected_words(&code, 0, 12, Services::Integer);
     code[4] = 10;
-    let compare = protected_words(&code, 0, 12, true);
-    let plain_bool = protected_words(&code, 0, 12, false);
+    let compare = protected_words(&code, 0, 12, Services::Integer);
+    let plain_bool = protected_words(&code, 0, 12, Services::Pure);
     code[4] = 15;
-    let greater_equal = protected_words(&code, 0, 12, true);
+    let greater_equal = protected_words(&code, 0, 12, Services::Integer);
     code[4] = 16;
-    let other = protected_words(&code, 0, 12, true);
+    let other = protected_words(&code, 0, 12, Services::Integer);
     assert publish && negate && remainder && compare && greater_equal && !no_successor;
     assert !other_publish && !other_negate && !state && !allocate && !narrowing;
     assert !plain_bool && !other;
+}
+
+#[test]
+fn state_reader_is_explicit_and_excludes_effects_even_after_halt() {
+    let mut code = [0u8, 0, 0, 0x49, 0x31, 0, 1, 0x60, 0, 0x40, 0, 0x48];
+    let has = protected_words(&code, 0, 12, Services::StateReader);
+    let pure = protected_words(&code, 0, 12, Services::Pure);
+    let numeric = protected_words(&code, 0, 12, Services::Integer);
+    let standalone = instruction(Profile::C10AbiV1, 0x60, 0x10031, false);
+    let missing = protected_words(&code, 0, 8, Services::StateReader);
+    code[4] = 0x32;
+    let length = protected_words(&code, 0, 12, Services::StateReader);
+    code[4] = 0x33;
+    let count = protected_words(&code, 0, 12, Services::StateReader);
+    code[6] = 0;
+    code[4] = 0x50;
+    let get = protected_words(&code, 0, 12, Services::StateReader);
+    code[4] = 0x51;
+    let set = protected_words(&code, 0, 12, Services::StateReader);
+    code[4] = 0x52;
+    let del = protected_words(&code, 0, 12, Services::StateReader);
+    assert has && length && !pure && !numeric && !standalone && !missing;
+    assert !count && !get && !set && !del;
 }
