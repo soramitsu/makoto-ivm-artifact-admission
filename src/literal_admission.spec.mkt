@@ -48,6 +48,20 @@ pub fn generic_directory(
     out: &mut Section,
 ) -> LiteralStatus;
 
+/// Read a standalone C10 fixed header and optional LTLB. Return the absolute
+/// directory position, or the start of the instructions when LTLB is absent.
+/// Only the ordinary C10 profile permits a leading canonical DBG1 source map
+/// and budget report. Check both counted vectors, source locations, optional
+/// paths, UTF-8, Boolean flags, fixed widths, schema, checksum and exact extent.
+/// Generic carrier rejects DBG1, and both profiles reject CNTR. See
+/// specs/ivm_header.md and Rust a1fce15b31 metadata::parse_program_sections.
+pub fn c10_directory(
+    profile: Profile,
+    image: &[u8],
+    used: usize,
+    out: &mut Section,
+) -> Option<usize>;
+
 /// Check every indexed opcode after the loader's syscall admission, including words following HALT.
 /// The directory must have been validated against the same original immutable image.
 pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section) -> bool;

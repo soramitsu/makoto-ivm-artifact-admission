@@ -1,0 +1,221 @@
+use byteorder::Endian;
+use literal_admission::Section;
+use program_header::Metadata;
+
+// C10 wide instructions use a high opcode byte and 24 operand bits.
+// All register fields are five bits, so every encoded register is in range.
+fn instruction(profile: Profile, op: u8, operands: u32) -> bool {
+    if op == 0x60 {
+        return baseline_surface::allows_for_profile(profile, operands, false);
+    }
+    if op == 0x49 {
+        return operands == 0;
+    }
+    if op == 0x34 || op == 0x35 {
+        // Bits 18:16 separate rd and the 16-bit literal index.
+        return operands & 0x070000 == 0;
+    }
+    if op == 0x25 || op == 0x26 {
+        // Six-bit rotate amount below two registers.
+        return operands & 0x003fc0 == 0;
+    }
+    if (op >= 0x20 && op <= 0x24)
+        || op == 0x30
+        || op == 0x31
+        || (op >= 0x40 && op <= 0x46)
+        || op == 0x48
+        || op == 0x4a
+        || op == 0x4b {
+        // Immediate, store, branch and jump formats use all operand bits.
+        return true;
+    }
+    if op == 0x0c || op == 0x0d || (op >= 0x1a && op <= 0x1d) || op == 0x27 {
+        return operands & 0x003fff == 0;
+    }
+    ((op >= 1 && op <= 0x1f) || (op >= 0x28 && op <= 0x2a)) && operands & 0x0001ff == 0
+}
+
+pub fn admit(profile: Profile, image: &[u8], used: usize) -> Option<Program> {
+    let mut section = Section { count: 0, data_start: 0, data_end: 0, code_start: 0 };
+    let original = literal_admission::c10_directory(profile, &image, used, &mut section);
+    let directory = match original {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !literal_admission::references(&image, used, directory, section) {
+        return None;
+    }
+    let mut pc = section.code_start;
+    while pc < used
+        decreases used - pc
+    {
+        let operands = (image[pc] as u32)
+            | ((image[pc + 1] as u32) << 8)
+            | ((image[pc + 2] as u32) << 16);
+        if !instruction(profile, image[pc + 3], operands) {
+            return None;
+        }
+        pc += 4;
+    }
+    let cycles = match byteorder::read_uint(&image, 7, used, 8, Endian::Little) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    Some(Program {
+        header: 48,
+        first: section.code_start - 48,
+        end: used - 48,
+        cycles: cycles,
+        mode: image[6],
+        count: section.count,
+        directory: directory,
+        data_end: section.data_end,
+    })
+}
+
+// Locations are absolute in the image, while descriptor offsets start at LTLB.
+fn descriptor(image: &[u8], program: &Program, index: usize) -> Option<u64> {
+    if index >= program.count
+        || program.count > 65536
+        || program.header != 48
+        || program.end > 1048576
+        || program.header + program.end > image.len()
+        || program.directory < program.header
+        || program.data_end > program.header + program.end
+        || program.directory > program.data_end {
+        return None;
+    }
+    let size = 16 + 8 * program.count;
+    let at = program.directory + 16 + 8 * index;
+    let raw = match byteorder::read_uint(&image, at, program.data_end, 8, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let offset = raw & 0x00ffffffffffffff;
+    if raw >> 56 > 1
+        || offset < size as u64
+        || offset >= (program.data_end - program.directory) as u64 {
+        return None;
+    }
+    Some(raw)
+}
+
+pub fn entry(image: &[u8], program: &Program, index: usize) -> Option<Literal> {
+    let raw = match descriptor(&image, &program, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let start = program.directory + (raw & 0x00ffffffffffffff) as usize;
+    let mut end = program.data_end;
+    if index + 1 < program.count {
+        let next = match descriptor(&image, &program, index + 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        end = program.directory + (next & 0x00ffffffffffffff) as usize;
+    }
+    if end <= start {
+        return None;
+    }
+    let pointer = raw >> 56 == 0;
+    let mut bits = (start - program.header) as u64;
+    if !pointer {
+        if end - start != 8 {
+            return None;
+        }
+        bits = match byteorder::read_uint(&image, start, end, 8, Endian::Little) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    Some(Literal { pointer: pointer, bits: bits, start: start, end: end })
+}
+
+pub fn pointer(image: &[u8], program: &Program, address: u64) -> Option<Literal> {
+    if address >= program.first as u64 || program.count > 65536 {
+        return None;
+    }
+    let mut low: usize = 0;
+    let mut high = program.count;
+    while low < high
+        decreases high - low
+    {
+        let mid = low + (high - low) / 2;
+        let literal = match entry(&image, &program, mid) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let start = (literal.start - program.header) as u64;
+        if address < start {
+            high = mid;
+        } else if address > start {
+            low = mid + 1;
+        } else {
+            return if literal.pointer { Some(literal) } else { None };
+        }
+    }
+    None
+}
+
+#[test]
+fn whole_image_scans_words_after_halt() {
+    let profile = Profile::C10AbiV1;
+    let metadata = Metadata { major: 1, minor: 1, mode: 0, cycles: 0, abi_version: 1 };
+    let mut image = [0u8; 56];
+    let header = program_header::encode(profile, metadata, 0, &mut image);
+    assert header == Some(48);
+    image[51] = 0x49;
+    image[55] = 0x01;
+    let complete = admit(profile, &image, 56);
+    let truncated = admit(profile, &image, 55);
+    let wrong = admit(Profile::C10GenericCarrier, &image, 56);
+    assert complete != None && truncated == None && wrong == None;
+    image[52] = 1;
+    let reserved = admit(profile, &image, 56);
+    image[52] = 0x50;
+    image[55] = 0x60;
+    let state = admit(profile, &image, 56);
+    image[52] = 0;
+    image[55] = 0x32;
+    let unassigned = admit(profile, &image, 56);
+    assert reserved == None && state == None && unassigned == None;
+}
+
+#[test]
+fn debug_prefix_preserves_guest_literal_addresses() {
+    // Rust ordinary image with DBG1, an i64, a Blob, another i64, LDLIT and HALT.
+    let image = b"\x49\x56\x4d\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x53\x70\x4f\x53\xd8\xca\x5e\xef\x21\x07\x7f\x3f\x67\x8b\x89\xdc\xd3\xd2\x48\xa7\xad\x25\xeb\x5e\x33\x51\x47\x43\xdc\xd7\x2c\xa5\x44\x42\x47\x31\x3a\x00\x00\x00\x4e\x52\x54\x30\x00\x00\xf3\xef\x25\x32\xef\xe3\xb1\xa3\x8e\xda\xa7\x75\x84\xba\xa2\xce\x00\x12\x00\x00\x00\x00\x00\x00\x00\xfa\xfa\x9d\xdd\x20\x6b\x4e\x68\x02\x08\x00\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x4c\x54\x4c\x42\x03\x00\x00\x00\x03\x00\x00\x00\x3b\x00\x00\x00\x28\x00\x00\x00\x00\x00\x00\x01\x30\x00\x00\x00\x00\x00\x00\x00\x5b\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x80\x00\x06\x01\x00\x00\x00\x04\xa5\xa5\xa5\xa5\x60\xee\xd0\x1b\xe6\x76\x07\xd4\x64\x07\x26\x67\x21\x44\xb1\xfb\xab\xd7\xc6\x58\x4a\xa8\x55\xa6\xb9\x09\x22\x9d\x56\xfc\xc3\x31\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x01\x00\x00\x34\x00\x00\x00\x49";
+    let admitted = admit(Profile::C10AbiV1, &image, image.len());
+    match admitted {
+        Some(program) => {
+            assert program.directory == 114 && program.data_end == 213;
+            assert program.first == 168 && program.end == 176 && program.count == 3;
+            let exact = pointer(&image, &program, 114);
+            let interior = pointer(&image, &program, 115);
+            let scalar = pointer(&image, &program, 106);
+            let missing = entry(&image, &program, 3);
+            let value = entry(&image, &program, 2);
+            assert exact == Some(Literal { pointer: true, bits: 114, start: 162, end: 205 });
+            assert interior == None && scalar == None && missing == None;
+            assert value
+                == Some(Literal { pointer: false, bits: 0xffffffffffffffff, start: 205, end: 213 });
+        }
+        None => {
+            assert false;
+        }
+    }
+}

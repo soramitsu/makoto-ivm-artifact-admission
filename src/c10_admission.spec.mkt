@@ -1,0 +1,46 @@
+use program_header::Profile;
+
+/// Coordinates of a standalone C10 executable in the original, immutable image.
+/// The fixed header is outside the guest address space. The guest's [first, end)
+/// interval contains instruction words. cycles is the ZK trace bound, zero for
+/// an ordinary non-ZK image. directory and data_end are absolute offsets
+/// of the LTLB marker and end of packed data, or the code offset when absent.
+/// The caller keeps the complete initialized prefix and coordinates unchanged.
+#[derive(Copy)]
+pub struct Program {
+    pub header: usize,
+    pub first: usize,
+    pub end: usize,
+    pub cycles: u64,
+    pub mode: u8,
+    pub count: usize,
+    pub directory: usize,
+    pub data_end: usize,
+}
+
+/// The whole entry occupies image[start..end]. LDLIT writes the guest address
+/// of the exact TLV start (start - header). LDI64 writes the raw LE64 bits.
+#[derive(Copy)]
+pub struct Literal {
+    pub pointer: bool,
+    pub bits: u64,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Rust a1fce15b31 IVM::validate_program_for_profile, standalone path.
+/// Select C10AbiV1 or C10GenericCarrier from authenticated context. Require
+/// specs/ivm_header.md's 48-byte header, literal geometry and ABI policy.
+/// Validate all words including unreachable code. Reject contract images,
+/// lifecycle profiles and archived layouts. An empty instruction stream is
+/// loadable. Generic control-flow targets are checked at execution. Protected
+/// contract return and call-graph policy belongs to separate CNTR admission.
+/// Admission neither authorizes host effects nor establishes available fuel.
+pub fn admit(profile: Profile, image: &[u8], used: usize) -> Option<Program>;
+
+/// Resolve a validated index in the same original image as admit().
+pub fn entry(image: &[u8], program: &Program, index: usize) -> Option<Literal>;
+
+/// Match an exact guest pointer to its validated TLV. Reject interior
+/// addresses, scalar literals, headers, padding and instructions.
+pub fn pointer(image: &[u8], program: &Program, address: u64) -> Option<Literal>;

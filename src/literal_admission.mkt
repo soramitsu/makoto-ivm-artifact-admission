@@ -1,4 +1,8 @@
 use payload::Layout;
+use payload::Span;
+use compact_record::field;
+use compact_record::reader;
+use compact_record::done;
 use byteorder::Endian;
 use pointer_abi::Kind;
 use program_header::Header;
@@ -227,14 +231,7 @@ fn validate_entries(
     }
     outcome
 }
-fn inspect(
-    profile: Profile,
-    image: &[u8],
-    used: usize,
-    after_interface: usize,
-    out: &mut Section,
-    typed: bool,
-) -> LiteralStatus {
+fn fixed_header(profile: Profile, image: &[u8], used: usize) -> Option<Header> {
     let mut header = Header {
         metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
         header_len: 0,
@@ -243,13 +240,42 @@ fn inspect(
     };
     let header_status = program_header::inspect(profile, &image, used, &mut header);
     if header_status != Status::Valid {
-        return LiteralStatus::InvalidHeader;
+        return None;
     }
+    Some(header)
+}
+
+fn inspect(
+    profile: Profile,
+    image: &[u8],
+    used: usize,
+    after_interface: usize,
+    out: &mut Section,
+    typed: bool,
+) -> LiteralStatus {
+    let header = match fixed_header(profile, &image, used) {
+        Some(v) => v,
+        None => {
+            return LiteralStatus::InvalidHeader;
+        }
+    };
     if (!typed && header.declares_contract)
         || !stages_join(profile, header, &image, used, after_interface) {
         return LiteralStatus::InvalidSections;
     }
-    let s = match coordinates(&image, used, header.header_len, after_interface) {
+    directory_at(profile, &image, used, header.header_len, after_interface, &mut out, typed)
+}
+
+fn directory_at(
+    profile: Profile,
+    image: &[u8],
+    used: usize,
+    header_len: usize,
+    after_interface: usize,
+    out: &mut Section,
+    typed: bool,
+) -> LiteralStatus {
+    let s = match coordinates(&image, used, header_len, after_interface) {
         Some(v) => v,
         None => {
             return LiteralStatus::InvalidSections;
@@ -275,6 +301,144 @@ fn inspect(
         out.code_start = s.code_start;
     }
     status
+}
+
+// Canonical compact DBG1 in a standalone C10 image. Decode into spans so
+// neither source paths nor any collection sizes become allocation requests.
+fn text_field(image: &[u8], s: Span) -> bool {
+    match payload::read_string(&image, s.start, s.end, Layout::Compact) {
+        Some(v) => v.end == s.end,
+        None => false,
+    }
+}
+
+fn location(image: &[u8], s: Span) -> bool {
+    let mut r = reader(&image, s);
+    let path = field(&image, &mut r);
+    let value = match payload::read_option(&image, path.start, path.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if value.end != path.end
+        || (value.tag == 1 && !text_field(&image, Span { start: value.start, end: value.end })) {
+        return false;
+    }
+    // source_id, byte_start, byte_end, line and column are all u32.
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let item = field(&image, &mut r);
+        if item.end - item.start != 4 {
+            return false;
+        }
+        i += 1;
+    }
+    done(&r)
+}
+
+fn debug_row(image: &[u8], s: Span, report: bool) -> bool {
+    let mut r = reader(&image, s);
+    let name = field(&image, &mut r);
+    let start = field(&image, &mut r);
+    let end = field(&image, &mut r);
+    if !text_field(&image, name) || start.end - start.start != 8 || end.end - end.start != 8 {
+        return false;
+    }
+    if !report {
+        let source = field(&image, &mut r);
+        return done(&r) && location(&image, source);
+    }
+    // bytecode_bytes, bytecode_words, frame_bytes and jump_span_words.
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let value = field(&image, &mut r);
+        if value.end - value.start != 4 {
+            return false;
+        }
+        i += 1;
+    }
+    let risk = field(&image, &mut r);
+    let source = field(&image, &mut r);
+    if !done(&r) || risk.end - risk.start != 1 || image[risk.start] > 1 {
+        return false;
+    }
+    match payload::read_option(&image, source.start, source.end, Layout::Compact) {
+        Some(v) => v.end == source.end
+            && (v.tag == 0 || location(&image, Span { start: v.start, end: v.end })),
+        None => false,
+    }
+}
+
+fn debug_vector(image: &[u8], s: Span, report: bool) -> bool {
+    let mut r = reader(&image, s);
+    let n = compact_record::count(&image, &mut r);
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let item = field(&image, &mut r);
+        if !debug_row(&image, item, report) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&r)
+}
+
+fn debug_info(image: &[u8], start: usize, end: usize) -> bool {
+    let name = b"ivm_abi::metadata::EmbeddedContractDebugInfoV1";
+    let schema = sha256::schema_hash(&name);
+    let s = Span { start: start, end: end };
+    let body = match compact_record::compact_frame(&image, s, &schema) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = reader(&image, body);
+    let map = field(&image, &mut r);
+    let budgets = field(&image, &mut r);
+    done(&r) && debug_vector(&image, map, false) && debug_vector(&image, budgets, true)
+}
+
+pub fn c10_directory(
+    profile: Profile,
+    image: &[u8],
+    used: usize,
+    out: &mut Section,
+) -> Option<usize> {
+    if profile != Profile::C10AbiV1 && profile != Profile::C10GenericCarrier {
+        return None;
+    }
+    let header = match fixed_header(profile, &image, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if header.declares_contract {
+        return None;
+    }
+    let mut start = header.header_len;
+    let debug = b"DBG1";
+    if tag(&image, start, used, &debug) {
+        if profile != Profile::C10AbiV1 || used - start < 8 {
+            return None;
+        }
+        let n = word(&image, start + 4);
+        start += 8;
+        if n > used - start || !debug_info(&image, start, start + n) {
+            return None;
+        }
+        start += n;
+    }
+    let status = directory_at(profile, &image, used, header.header_len, start, &mut out, false);
+    if status == LiteralStatus::Checked { Some(start) } else { None }
 }
 
 pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section) -> bool {

@@ -1,4 +1,4 @@
-# IVM artifact literal admission for Makoto
+# IVM artifact admission for Makoto
 
 This Apache-2.0 Kamotsu library implements the indexed-literal stage of Hyperledger Iroha’s Rust `ivm_artifact_admission` crate. A caller selects an Iroha Virtual Machine profile from authenticated execution context and supplies the original immutable artifact. For a deployable contract, the caller first decodes the typed `CNTR` interface and supplies its end offset. For a generic program, the caller supplies its fixed-header length.
 
@@ -14,7 +14,21 @@ Under C10, an `AccountId` literal is a 98-byte canonical Norito frame. Its fixed
 
 The archived baseline profile still accepts a compact `AccountId` with a single Ed25519 controller after checking the frame, controller bytes and prime-order point. `authority_account::encode` constructs that historical frame from an authenticated 32-byte public key. Other baseline controller layouts can return `UnsupportedPayload`.
 
-## Conformance
+## C10 standalone executable admission
+
+Call `c10_admission::admit(profile, image, used)` with the profile chosen by the execution context. The ordinary ABI and generic carrier accept standalone images. The reader checks the 48-byte header, the 1 MiB suffix bound, every complete literal envelope, all indexed loads and the full instruction stream. C10 reserves operand bits by instruction format. Even an unreachable instruction after HALT must use an assigned opcode with zero reserved bits and a syscall permitted for the selected generic profile. The ordinary ABI may include a canonical compact DBG1 source map and budget report before LTLB. The generic carrier refuses debug metadata. This path rejects CNTR and the lifecycle profile.
+
+Keep the admitted coordinates with their immutable image. Guest program counters and pointers exclude the fixed header. `Program.first` and `Program.end` delimit executable guest addresses. `Program.directory`, `Program.data_end` and the extents returned by `c10_admission::entry` are absolute offsets in the supplied image. `c10_admission::pointer` accepts only the exact guest address of a validated pointer entry. Scalar entries preserve the little-endian two's-complement bits. Generic admission permits an empty stream and leaves jump destinations to execution, as in the Rust loader. Host calls still need execution authority and fuel.
+
+The standalone checker replays 6,495 decisions from Rust `IVM::validate_program_for_profile` at `a1fce15b3107a013076970f0cba0b91b6e4fe681`. Its 2,683 admissions and 3,812 refusals include all opcode bytes, individual operand bits for assigned opcodes, the syscall registry and adjoining gaps, profile substitution, stale and malformed headers, indexed scalar and pointer loads, debug fields with recomputed checksums and the exact image ceiling. Accepted cases also compare instruction coordinates and Rust literal values. The second command regenerates the stream with linked test libraries and checks it against the recorded data.
+
+```sh
+python3 conformance/executable/compare.py --kamotsu "$KAMOTSU"
+python3 conformance/executable/compare.py --kamotsu "$KAMOTSU" \
+  --ivm-rlib "$IVM_RLIB" --ivm-abi-rlib "$ABI_RLIB" --norito-rlib "$NORITO_RLIB"
+```
+
+## Literal conformance
 
 The Rust oracle invokes `verify_contract_artifact_for_profile` on the original Kotodama tuple-return contract and its mutations, alongside the stock `LiteralDirectory`, pointer codec and nominal numeric decoders. It also checks genuine contracts with structured literals, raw programs under separately selected profiles and the maximum 1 MiB literal image. The checked native driver compares accepted coordinates and rejects invalid bindings and bytes.
 

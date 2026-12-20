@@ -1,0 +1,142 @@
+use program_header::Profile;
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            0
+        }
+    }
+}
+fn size() -> usize
+    uses io
+{
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        n |= (byte() as usize) << (8 * i) as u32;
+        i += 1;
+    }
+    n
+}
+fn fill(out: &mut [u8], used: usize)
+    uses io
+{
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        out[i] = byte();
+        i += 1;
+    }
+}
+fn profile(id: u8) -> Profile {
+    match id {
+        0 => Profile::BaselineAbiV1,
+        1 => Profile::C10AbiV1,
+        2 => Profile::C10RuntimeLifecycle,
+        _ => Profile::C10GenericCarrier,
+    }
+}
+
+fn bits() -> u64
+    uses io
+{
+    let low = size();
+    let high = size();
+    (low as u64) | ((high as u64) << 32)
+}
+
+fn accepted(image: &[u8], program: &c10_admission::Program) -> bool
+    uses io
+{
+    let header = size();
+    let first = size();
+    let end = size();
+    let mode = byte();
+    let cycles = bits();
+    let count = size();
+    let directory = size();
+    let data_end = size();
+    if program.header != header
+        || program.first != first
+        || program.end != end
+        || program.mode != mode
+        || program.cycles != cycles
+        || program.count != count
+        || program.directory != directory
+        || program.data_end != data_end {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let kind = byte();
+        let value = bits();
+        let start = size();
+        let limit = size();
+        let decoded = c10_admission::entry(&image, &program, i);
+        let literal = match decoded {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let exact = c10_admission::pointer(&image, &program, (start - header) as u64);
+        let interior = c10_admission::pointer(&image, &program, (start - header + 1) as u64);
+        if literal.bits != value
+            || literal.pointer != (kind == 1)
+            || literal.start != start
+            || literal.end != limit
+            || interior != None
+            || (kind == 1 && exact != Some(literal))
+            || (kind == 0 && exact != None) {
+            return false;
+        }
+        i += 1;
+    }
+    let missing = c10_admission::entry(&image, &program, count);
+    let code = c10_admission::pointer(&image, &program, first as u64);
+    missing == None && code == None
+}
+
+fn compare(image: &mut [u8]) -> u8
+    uses io
+{
+    let mut number: usize = 0;
+    let mut cmd = byte();
+    while cmd != 0 && number < 20000
+        decreases 20000 - number
+    {
+        number += 1;
+        let p = profile(byte());
+        let used = size();
+        if used > image.len() {
+            return 2;
+        }
+        fill(&mut image, used);
+        let program = c10_admission::admit(p, &image, used);
+        let good = match program {
+            None => cmd == 2,
+            Some(v) => { if cmd != 1 { false } else { accepted(&image, &v) } }
+        };
+        if !good {
+            print_uint(number as u64);
+            return 1;
+        }
+        cmd = byte();
+    }
+    let tail = read_byte();
+    if cmd == 0 && tail == None { 0 } else { 2 }
+}
+
+fn main() -> u8
+    uses io
+{
+    compare(&mut scratch_bytes(1048625))
+}
