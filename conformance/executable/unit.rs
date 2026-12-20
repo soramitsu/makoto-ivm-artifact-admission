@@ -487,6 +487,14 @@ fn multi_bool_cases() -> io::Result<()> {
         "run",
         false,
     );
+    // With all three inputs true the call can exhaust gas after successful
+    // argument prepayment. Keep this case last for the execution differential.
+    cases.check(
+        "conjunction",
+        &flags("kotoage", 16, "flag0 && flag8 && flag15"),
+        "run",
+        true,
+    );
     cases.out.push(0);
     eprintln!(
         "{} signed multi-Bool entry decisions ({} accepted, {} refused)",
