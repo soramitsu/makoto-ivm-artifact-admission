@@ -145,9 +145,9 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
     let entry = size();
     let frame = size();
     let count = if cmd == 15 { size() } else { 1usize };
-    if count == 0
-        || count > 8
-        || (count > 1 && contract_binding::declared_count(&image, v.directory) != count) {
+    let ndecl = contract_binding::declared_count(&image, v.directory);
+    let map = count == 1 && ndecl == 1;
+    if count == 0 || count > contract_binding::C10_STATES || (count > 1 && ndecl != count) {
         return false;
     }
     let mut index = 0usize;
@@ -158,7 +158,7 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
         let mut declared_tag = 0u8;
         let mut start = 0usize;
         let mut end = 0usize;
-        if count == 1 {
+        if count == 1 && !map {
             match contract_binding::scalar_name(&image, v.directory) {
                 Some(v) => {
                     start = v.start;
@@ -175,7 +175,7 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
                     return false;
                 }
             };
-            if row.map || row.access != BoolAccess::Write {
+            if row.map != map || (map && row.key != 3) || row.access != BoolAccess::Write {
                 return false;
             }
             declared_tag = row.tag;
@@ -195,8 +195,17 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
             }
             i += 1;
         }
+        if map {
+            let container = byte();
+            let key = byte();
+            if container != 16
+                || key != 3
+                || contract_binding::scalar_name(&image, v.directory) != None {
+                return false;
+            }
+        }
         let tag = if cmd == 15 { byte() } else { 3u8 };
-        if count > 1 {
+        if map || count > 1 {
             if declared_tag != tag || contract_binding::scalar_tag(&image, v.directory) != None {
                 return false;
             }

@@ -109,8 +109,9 @@ pub struct Map {
     pub value: u8,
 }
 
-/// Extract coordinates after successful selection of a read-only Boolean-key
-/// StateMap with a scalar value. Selection binds the complete compact type,
+/// Extract coordinates after successful selection of a Boolean-key StateMap
+/// with a scalar value. Baseline selection allows a read-only map and C10
+/// writer selection allows mutation. Selection binds the complete compact type,
 /// exact manifest spelling, declaration name and supported hints.
 pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map>;
 
@@ -119,7 +120,12 @@ pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map>;
 /// to derive the map schema commitment for a continuation.
 pub fn bool_map_type(value: u8) -> [u8; 29];
 
-/// One of two to eight declared states and the entry-wide access the signed
+/// Maximum scalar declarations a C10 writer can bind locally. Rust
+/// accepts groups beyond the historical eight-state limit. This bound
+/// sizes the local journal and does not change the CNTR field count.
+pub const C10_STATES: usize = 16;
+
+/// One of the declared states and the entry-wide access the signed
 /// entry hints grant (Entry hints above); every state has the same access.
 #[derive(Copy)]
 pub struct Declared {
@@ -133,21 +139,20 @@ pub struct Declared {
     pub map: bool,
     pub key: u8,
 }
-/// General State admission. A CNTR with two to eight states is admitted only
-/// when every state is a distinctly named one-node scalar record type or a
-/// StateMap of two such types (key not Unit, manifest spelling
-/// StateMap<key, value>), the
-/// signed manifest projects each row in declaration order with its exact
-/// spelling, and each read or write hint is the wildcard or a state: key.
-/// Maps with other key or value types, ledger hints and more than eight
-/// states remain Unsupported. None of these depends on the owner's
-/// openings, so a general binding refused here (901) is not cured by
-/// opening more states. One state keeps the
-/// single-slot rules above. Returns zero outside the general shape.
+/// General State admission. The signed manifest projects each distinctly
+/// named state in declaration order with its exact spelling. Each hint is
+/// a wildcard or a state: key. Baseline accepts two to eight one-node
+/// scalars or StateMap<key, value> declarations with scalar types and a
+/// non-Unit key. Current C10 writers may declare up to sixteen scalars or
+/// a single StateMap<bool, V> with a scalar value. Other map types, ledger
+/// hints and counts beyond the local limit remain Unsupported before any
+/// opening is considered. A single C10 map returns one declaration for
+/// its two addressable slots. A single scalar returns zero.
 pub fn declared_count(image: &[u8], after_interface: usize) -> usize
-    ensures result == 0 || (result >= 2 && result <= 8);
-/// For a C10 writer the directory starts one byte earlier. Require scalar
-/// declarations and compare the ordered projection to the signed manifest.
+    ensures result <= 16;
+/// For a C10 writer the directory starts one byte earlier. Require either
+/// scalar declarations or one Boolean-key map with a scalar record value.
+/// Compare the ordered projection to the signed manifest.
 /// Inspect only after select or state_writer_interface on the same image.
 pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<Declared>;
 
@@ -285,8 +290,9 @@ pub fn state_reader_interface(
     selector_size: usize,
 ) -> Option<PublicInterface>;
 
-/// Bind the Unit entry with one to eight distinct scalars supported by record_type
-/// (Iroha 07ff34887b contract_typed), with at least one wildcard or
+/// Bind the Unit entry with one to sixteen distinct scalars supported by
+/// record_type or a single StateMap<bool, V> with such a value (Iroha
+/// f97cf37652 contract_typed map-write), with at least one wildcard or
 /// state key in the write list. Rust a1fce15b31 accepts an empty read list
 /// in this case. A read-only wildcard never covers a write. The caller
 /// checks bytecode, namespace policy and actual typed records separately.

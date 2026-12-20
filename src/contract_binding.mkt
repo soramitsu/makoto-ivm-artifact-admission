@@ -1,14 +1,14 @@
 #[derive(Copy)]
 struct Fields {
-    start: [usize; 14],
-    end: [usize; 14],
+    start: [usize; 16],
+    end: [usize; 16],
 }
 
 fn fields(data: &[u8], at: usize, end: usize, count: usize) -> Option<Fields> {
-    if count > 14 || at > end || end > data.len() {
+    if count > 16 || at > end || end > data.len() {
         return None;
     }
-    let mut items = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut items = Fields { start: [0usize; 16], end: [0usize; 16] };
     let mut pos = at;
     let mut i: usize = 0;
     while i < count
@@ -344,7 +344,7 @@ fn map_value(image: &[u8], parts: &Fields) -> Option<u8> {
 }
 
 pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map> {
-    let cntr = match fields(&image, 97, after_interface, 14) {
+    let cntr = match fields(&image, interface_start(&image), after_interface, 14) {
         Some(v) => v,
         None => {
             return None;
@@ -509,11 +509,14 @@ fn state_projection(
         || !matches_type {
         return Binding::BadManifest;
     }
-    // The writable profile needs a record type; the Boolean-key map is read
-    // only. Every hint is the wildcard or a state: key (hint_access). The
-    // complete entry is compared to the signed original.
+    // The current host opens both physical keys of one Boolean map.
+    // Baseline single-map selection remains read only.
     if !equals(&image, &entry, 8, &empty) {
-        if map != None || !record_type(image[slot.start[1] + 8]) {
+        let supported = match map {
+            Some(tag) => profile == Profile::C10AbiV1 && record_type(tag),
+            None => record_type(image[slot.start[1] + 8]),
+        };
+        if !supported {
             return Binding::Unsupported;
         }
     }
@@ -641,19 +644,19 @@ fn listed_count(data: &[u8], row: &Fields, index: usize) -> Option<usize> {
             return None;
         }
     };
-    if n > 14 { None } else { Some(n as usize) }
+    // A current writer can carry one read hint and one write hint per
+    // declared scalar. Keep the historical and error catalogue limits.
+    let state_list = index == 7 || index == 8 || index == 10;
+    let maximum = if state_list && interface_start(&data) == 96 { C10_STATES } else { 14usize };
+    if n > maximum as u64 { None } else { Some(n as usize) }
 }
 
 fn listed_fields(data: &[u8], row: &Fields, index: usize, n: usize) -> Option<Fields> {
     fields(&data, row.start[index] + 8, row.end[index], n)
 }
 
-// One hint is either the wildcard or state:<name>. Returns 0 for a hint naming
-// nothing declared here, 1 for the wildcard and 2 for an exact state hint.
-
-// Two to eight distinctly named one-node scalar record states. The signed
-// manifest projects each row in declaration order. Every access hint must be
-// the wildcard or name a declared state; a write hint needs the read hint.
+// The signed manifest projects each row in declaration order. Hints
+// grant entry-wide access, independent of the number of opened slots.
 fn states_projection(
     image: &[u8],
     cntr: &Fields,
@@ -668,7 +671,7 @@ fn states_projection(
             return Binding::Unsupported;
         }
     };
-    if n < 2 || n > 8 {
+    if n < 2 || n > C10_STATES || (profile != Profile::C10AbiV1 && n > 8) {
         return Binding::Unsupported;
     }
     let states = match listed_fields(&image, &cntr, 10, n) {
@@ -780,14 +783,22 @@ fn states_projection(
 }
 
 pub fn declared_count(image: &[u8], after_interface: usize) -> usize {
-    let cntr = match fields(&image, interface_start(&image), after_interface, 14) {
+    let first = interface_start(&image);
+    let limit = if first == 96 { C10_STATES } else { 8usize };
+    let cntr = match fields(&image, first, after_interface, 14) {
         Some(v) => v,
         None => {
             return 0;
         }
     };
     match listed_count(&image, &cntr, 10) {
-        Some(n) => if n >= 2 && n <= 8 { n } else { 0 },
+        Some(n) => if n >= 2 && n <= limit {
+            n
+        } else if n == 1 && first == 96 && bool_map(&image, after_interface) != None {
+            1
+        } else {
+            0
+        },
         None => 0,
     }
 }
@@ -1522,8 +1533,8 @@ fn public_integer_mask_tracks_schema_order_and_checks_the_complete_shape() {
 fn mixed_descriptor_does_not_widen_the_baseline_boolean_binding() {
     // Same signed entry, retaining params, optional schema and CS1 body.
     let bytes = b"\x03\x00\x00\x00\x00\x00\x00\x00\x08\x02\x01a\x04\x03int\x0c\x05\x04flag\x05\x04bool\x08\x02\x01b\x04\x03int\x01TS\x03\x00\x00\x00\x00\x00\x00\x00\x17\x02\x01a\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x00\x00\x00\x00\x1a\x05\x04flag\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x03\x00\x00\x00\x17\x02\x01b\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x00\x00\x00\x00CS1\x00\x03\x00\x00\x00\x00\x00\x00\x00\x05\x00\x05\x03\x05\x00";
-    let mut entry = Fields { start: [0usize; 14], end: [0usize; 14] };
-    let mut call = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut entry = Fields { start: [0usize; 16], end: [0usize; 16] };
+    let mut call = Fields { start: [0usize; 16], end: [0usize; 16] };
     entry.start[2] = 0;
     entry.end[2] = 39;
     entry.start[3] = 39;
@@ -1733,8 +1744,8 @@ fn boolean_shape_binds_both_names_and_the_call_schema_before_publishing_coordina
         5,
         3,
     ];
-    let mut entry = Fields { start: [0usize; 14], end: [0usize; 14] };
-    let mut call = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut entry = Fields { start: [0usize; 16], end: [0usize; 16] };
+    let mut call = Fields { start: [0usize; 16], end: [0usize; 16] };
     entry.start[2] = 0;
     entry.end[2] = 35;
     entry.start[3] = 35;
@@ -1822,7 +1833,7 @@ fn empty_hint_lists_grant_no_state_access() {
         58,
         120,
     ];
-    let mut entry = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut entry = Fields { start: [0usize; 16], end: [0usize; 16] };
     entry.start[7] = 0;
     entry.end[7] = 8;
     entry.start[8] = 0;
@@ -1875,7 +1886,7 @@ fn error_identity(data: &[u8], value: Span) -> bool {
 }
 
 fn error_names(data: &[u8], records: &Fields, count: usize, variants: bool) -> bool {
-    let mut seen = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut seen = Fields { start: [0usize; 16], end: [0usize; 16] };
     let mut previous = 0u64;
     let mut i: usize = 0;
     while i < count
@@ -2121,7 +2132,7 @@ fn public_access(
             && states_projection(&image, &cntr, &entry, &manifest, &signed, Profile::C10AbiV1)
                 == Binding::Accepted;
     }
-    let slot = match scalar_field(&image, &cntr) {
+    let slot = match state_field(&image, &cntr) {
         Some(v) => v,
         None => {
             return false;
@@ -2130,7 +2141,21 @@ fn public_access(
     // state_projection checks every hint is a state key or wildcard.
     // A write claim covers reads, while reads cannot authorize a write.
     let write = !equals(&image, &entry, 8, &empty);
-    let tag = image[slot.start[1] + 8];
+    let tag = if single_node(&image, &slot) {
+        image[slot.start[1] + 8]
+    } else {
+        match map_value(&image, &slot) {
+            Some(v) => {
+                if state != PublicState::Writer {
+                    return false;
+                }
+                v
+            }
+            None => {
+                return false;
+            }
+        }
+    };
     (tag == 3 || (state == PublicState::Writer && record_type(tag)))
         && equals(&image, &entry, 9, &complete)
         && (write || (state == PublicState::Reader && !equals(&image, &entry, 7, &empty)))

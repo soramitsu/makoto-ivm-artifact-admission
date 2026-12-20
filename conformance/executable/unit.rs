@@ -121,6 +121,19 @@ impl Cases {
             "other_write_key" => {
                 manifest.entrypoints.as_mut().unwrap()[0].write_keys[0] = "*".into()
             }
+            "other_map_key" => {
+                let ty = &mut manifest.states.as_mut().unwrap()[0].type_name;
+                *ty = ty.replacen("StateMap<bool, ", "StateMap<int, ", 1);
+            }
+            "other_map_value" => {
+                let ty = &mut manifest.states.as_mut().unwrap()[0].type_name;
+                let value = if ty == "StateMap<bool, bool>" {
+                    "int"
+                } else {
+                    "bool"
+                };
+                *ty = format!("StateMap<bool, {value}>");
+            }
             "other_state_type" => {
                 let ty = &mut manifest.states.as_mut().unwrap()[0].type_name;
                 *ty = if ty == "int" { "bool" } else { "int" }.into();
@@ -199,7 +212,15 @@ impl Cases {
                         continue;
                     }
                     use ivm::EmbeddedStateType as Ty;
-                    self.out.push(match &state.ty {
+                    let value = match &state.ty {
+                        Ty::StateMap { key, value } => {
+                            assert!(matches!(key.as_ref(), Ty::Bool));
+                            self.out.extend([16, 3]);
+                            value.as_ref()
+                        }
+                        ty => ty,
+                    };
+                    self.out.push(match value {
                         Ty::Int => 0,
                         Ty::Decimal => 1,
                         Ty::Quantity => 2,
@@ -847,6 +868,44 @@ const STATE_WRITER: &[u8] = include_bytes!("state-write-a1fce15b31.to");
 const STATE_CLEAR: &[u8] = include_bytes!("state-clear-a1fce15b31.to");
 const STATE_RESERVED: &[u8] = include_bytes!("state-reserved-a1fce15b31.to");
 
+// One Boolean-key StateMap for every supported scalar value. These
+// deployments come from f97cf37652 contract_typed with mode map-write.
+fn map_cases() -> io::Result<()> {
+    let mut cases = Cases {
+        state: Some(StateProbe::Write),
+        ..Cases::default()
+    };
+    for image in [
+        include_bytes!("state-map-bool.to").as_slice(),
+        include_bytes!("state-map-int.to").as_slice(),
+        include_bytes!("state-map-decimal.to").as_slice(),
+        include_bytes!("state-map-quantity.to").as_slice(),
+        include_bytes!("state-map-bytes.to").as_slice(),
+        include_bytes!("state-map-name.to").as_slice(),
+        include_bytes!("state-map-string.to").as_slice(),
+        include_bytes!("state-map-unit.to").as_slice(),
+    ] {
+        cases.check("map-write", image, "run", true);
+        for label in [
+            "signature",
+            "other_state_name",
+            "other_state_type",
+            "other_map_key",
+            "other_map_value",
+        ] {
+            cases.check(label, image, "run", false);
+        }
+    }
+    cases.out.push(0);
+    eprintln!(
+        "{} signed Boolean-key map decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}
+
 fn writer_cases() -> io::Result<()> {
     let mut cases = Cases {
         state: Some(StateProbe::Write),
@@ -906,6 +965,15 @@ fn writer_cases() -> io::Result<()> {
         include_bytes!("state-multi-contract-abort.to").as_slice(),
         include_bytes!("state-multi-fee-read.to").as_slice(),
         include_bytes!("state-multi-foreign-get.to").as_slice(),
+        include_bytes!("state-pair-string.to").as_slice(),
+        include_bytes!("state-pair-bytes.to").as_slice(),
+        include_bytes!("state-pair-name.to").as_slice(),
+        include_bytes!("state-pair-quantity.to").as_slice(),
+        include_bytes!("state-pair-unit.to").as_slice(),
+        include_bytes!("state-pair-int.to").as_slice(),
+        include_bytes!("state-pair-decimal.to").as_slice(),
+        include_bytes!("state-multi-slots-9.to").as_slice(),
+        include_bytes!("state-multi-slots-16.to").as_slice(),
     ] {
         cases.check("typed", image, "run", true);
         cases.check("signature", image, "run", false);
@@ -914,6 +982,8 @@ fn writer_cases() -> io::Result<()> {
     for image in [
         include_bytes!("state-multi-slots-3.to").as_slice(),
         include_bytes!("state-multi-slots-8.to").as_slice(),
+        include_bytes!("state-multi-slots-9.to").as_slice(),
+        include_bytes!("state-multi-slots-16.to").as_slice(),
     ] {
         cases.check("state_order", image, "run", false);
         let duplicate = rewrite(image, |c| c.states[1].name = c.states[0].name.clone());
@@ -1064,6 +1134,9 @@ fn unit_argument_cases() -> io::Result<()> {
 fn main() -> io::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--unit-args") {
         return unit_argument_cases();
+    }
+    if std::env::args().nth(1).as_deref() == Some("--state-map") {
+        return map_cases();
     }
     if std::env::args().nth(1).as_deref() == Some("--state-writer") {
         return writer_cases();
