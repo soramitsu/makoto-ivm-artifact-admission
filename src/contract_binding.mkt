@@ -2168,9 +2168,6 @@ fn public_arguments(
         }
         return Some(BoundArguments { args: Arguments { start: 0, end: 0, words: 0 }, integers: 0 });
     }
-    if kind == PublicKind::Unit {
-        return None;
-    }
     typed_arguments(&image, &entry, &call)
 }
 
@@ -2225,6 +2222,9 @@ fn public_entry(
             return None;
         }
     };
+    if state != PublicState::Empty && bound.args.words != 0 {
+        return None;
+    }
     let names = match present(&manifest, &signed, 8) {
         Some(v) => v,
         None => {

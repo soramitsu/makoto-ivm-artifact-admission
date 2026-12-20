@@ -28,6 +28,8 @@ STREAMS = (
      "abf6ca47c673d6cfae996bc6431a10ca964440c3a693c1376f66d60e65ccc95a"),
     ("state-writer", "unit.rs", CRATES + SIGNING, "109 signed state writer",
      "fd72be507fae2f40c2f940df4936c57a4b7d8cf43c8defa061a2fe3652e3443f"),
+    ("unit-args", "unit.rs", CRATES + SIGNING, "17 signed Unit argument",
+     "87d781331b6813a54b946094544b836e09e00bbb905c5425207ce182baa186be"),
     ("unit", "unit.rs", CRATES + SIGNING, "68 signed Unit",
      "42dd9a94c1116f9af8067f010831723226be8128387e05e5dc8327bb45261fba"),
 )

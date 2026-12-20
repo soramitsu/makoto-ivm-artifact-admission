@@ -78,7 +78,8 @@ pub fn unit(
 ) -> Option<Program>;
 
 /// Also admit ordinary Kotoage and View entries with one to sixteen Bool
-/// or Int arguments returning Bool or Int. A Bool result can have zero
+/// or Int arguments returning Bool or Int. A stateless Kotoage can
+/// independently return Unit with these arguments. Unit and Bool can have zero
 /// arguments. The original schema, callable table and signed interface must
 /// agree. A program with any Int input or an Int result admits SCALL for
 /// guest INPUT_PUBLISH_TLV (0xe0), checked INT_NEG, ADD, SUB, MUL, DIV, REM

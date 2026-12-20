@@ -233,8 +233,10 @@ pub struct PublicInterface {
 }
 
 /// Extend unit_interface to ordinary Kotoage and View entries with one to
-/// sixteen Bool or Int arguments returning Bool or Int. A Bool result also
-/// allows zero arguments. Each parameter contributes one public word in
+/// sixteen Bool or Int arguments returning Bool or Int. A stateless
+/// Kotoage can also return Unit with the same typed inputs, as in Iroha
+/// f97cf37652 contract_typed argument. Unit and Bool also
+/// allow zero arguments. Each parameter contributes one public word in
 /// declaration order. As in Rust a1fce15b31 ivm_artifact_admission::policy,
 /// the parameter spelling, matching argument schema field and CS1 argument
 /// node must all agree at the same position. The return schema is independent.

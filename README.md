@@ -38,7 +38,9 @@ The standalone checker also replays 68 signed decisions from the pinned Kotodama
 
 ## Signed C10 Boolean entries
 
-`c10_admission::public_call` accepts the same Unit entries and also public Bool-returning Kotoage or View entries with zero through sixteen Bool parameters. The verifier matches every source name and type to the original compact argument schema and both CS1 tables. Parameter names are distinct and at most 64 bytes long. The same limits on code, state and effects apply. `unit` continues to refuse every Boolean result.
+`c10_admission::public_call` also accepts a stateless Unit Kotoage with one to sixteen public Boolean and Int parameters. The narrower `unit` entry still requires zero parameters. The 17-case Unit argument corpus includes the approval image from Iroha `f97cf37652` and four Kotodama compiler images through sixteen parameters. Five were admitted and twelve signature, selector or schema changes were refused.
+
+`c10_admission::public_call` also accepts public Bool-returning Kotoage or View entries with zero through sixteen Bool parameters. The verifier matches every source name and type to the original compact argument schema and both CS1 tables. Parameter names are distinct and at most 64 bytes long. The same limits on code, state and effects apply. `unit` continues to refuse every Boolean result.
 
 For a parameterized entry, `Program.schema_start` and `Program.schema_end` delimit the original compact schema body inside the immutable image. The execution owner checks the canonical argument record against that schema before entering the selected frame. `Program.argument_words` counts one word per parameter in declaration order. The sixteen-word bound is local to this profile. `Program.bool_result` selects a single public Boolean result word. The runtime must require exactly 0 or 1, even when the signed image passed preparation.
 

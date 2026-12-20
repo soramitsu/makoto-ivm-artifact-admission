@@ -21,13 +21,14 @@ fn rewrite(image: &[u8], mutate: impl FnOnce(&mut EmbeddedContractInterfaceV1)) 
     let parsed = ProgramMetadata::parse_for_profile(image, ABI).unwrap();
     let mut cntr = parsed.contract_interface.unwrap();
     mutate(&mut cntr);
-    let s = parsed.literal_section.unwrap();
     let mut out = cntr.encode_section_with_prefix(image[..48].to_vec());
-    let start = out.len();
-    out.extend(&image[s.start..s.data_end]);
-    let pad = (4 - out.len() % 4) % 4;
-    out[start + 8..start + 12].copy_from_slice(&(pad as u32).to_le_bytes());
-    out.resize(out.len() + pad, 0);
+    if let Some(s) = parsed.literal_section {
+        let start = out.len();
+        out.extend(&image[s.start..s.data_end]);
+        let pad = (4 - out.len() % 4) % 4;
+        out[start + 8..start + 12].copy_from_slice(&(pad as u32).to_le_bytes());
+        out.resize(out.len() + pad, 0);
+    }
     out.extend(&image[parsed.code_offset..]);
     out
 }
@@ -162,6 +163,7 @@ impl Cases {
         });
         assert_eq!(accepted, want, "{label}: {:?}", verified.as_ref().err());
         let positive = match self.result {
+            Some("()") => 17,
             Some(_) if self.mixed => 11,
             None if matches!(self.state, Some(StateProbe::Read)) => 13,
             None if matches!(self.state, Some(StateProbe::Write)) => 15,
@@ -214,7 +216,12 @@ impl Cases {
                 self.size(call.argument_word_count().unwrap());
                 let entry = loaded.entrypoint_descriptor(selector).unwrap();
                 assert_eq!(entry.return_type.as_deref(), Some(ty));
-                self.out.push(if ty == "int" { 2 } else { 1 });
+                self.out.push(match ty {
+                    "()" => 0,
+                    "bool" => 1,
+                    "int" => 2,
+                    _ => unreachable!(),
+                });
             }
         } else {
             self.no += 1;
@@ -1009,7 +1016,50 @@ fn writer_cases() -> io::Result<()> {
     io::stdout().write_all(&cases.out)
 }
 
+fn unit_argument_cases() -> io::Result<()> {
+    let mut cases = Cases {
+        result: Some("()"),
+        ..Cases::default()
+    };
+    let approved = include_bytes!("unit-approved.to");
+    cases.check("approval", approved, "run", true);
+    let wide = (0..16)
+        .map(|i| format!("{} p{i}", if i % 2 == 0 { "bool" } else { "int" }))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for params in ["bool flag", "int amount", "int a, bool flag", &wide] {
+        let source =
+            format!("seiyaku Sample {{ kotoage fn run({params}) authorize(anyone) {{}} }}");
+        let image = kotodama_lang::compiler::Compiler::new()
+            .compile_source(&source)
+            .unwrap();
+        cases.check(&source, &image, "run", true);
+        cases.check("other_parameter", &image, "run", false);
+        cases.check("signature", &image, "run", false);
+    }
+    cases.check("other_parameter", approved, "run", false);
+    cases.check("signature", approved, "run", false);
+    cases.check("wrong_selector", approved, "other", false);
+    cases.check(
+        "missing_schema",
+        &rewrite(approved, |c| c.entrypoints[0].argument_schema = None),
+        "run",
+        false,
+    );
+    cases.out.push(0);
+    eprintln!(
+        "{} signed Unit argument decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}
+
 fn main() -> io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--unit-args") {
+        return unit_argument_cases();
+    }
     if std::env::args().nth(1).as_deref() == Some("--state-writer") {
         return writer_cases();
     }
