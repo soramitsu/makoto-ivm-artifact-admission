@@ -115,6 +115,7 @@ impl Cases {
                 manifest.entrypoints.as_mut().unwrap()[0].return_type = Some("()".into())
             }
             "other_states" => manifest.states = None,
+            "state_order" => manifest.states.as_mut().unwrap().reverse(),
             "other_state_name" => manifest.states.as_mut().unwrap()[0].name = "head".into(),
             "other_write_key" => {
                 manifest.entrypoints.as_mut().unwrap()[0].write_keys[0] = "*".into()
@@ -186,9 +187,15 @@ impl Cases {
             let call = &loaded.contract_interface().callables[0];
             self.size(call.frame_bytes as usize);
             if self.state.is_some() {
-                let state = &loaded.contract_interface().states[0];
-                self.bytes(state.name.as_bytes());
+                let states = &loaded.contract_interface().states;
                 if matches!(self.state, Some(StateProbe::Write)) {
+                    self.size(states.len());
+                }
+                for state in states {
+                    self.bytes(state.name.as_bytes());
+                    if matches!(self.state, Some(StateProbe::Read)) {
+                        continue;
+                    }
                     use ivm::EmbeddedStateType as Ty;
                     self.out.push(match &state.ty {
                         Ty::Int => 0,
@@ -872,6 +879,33 @@ fn writer_cases() -> io::Result<()> {
         cases.check("scalar", image, "run", true);
         cases.check("signature", image, "run", false);
         cases.check("other_state_type", image, "run", false);
+    }
+
+    // Signed limit, declaration-order and numeric rejection probes.
+    for image in [
+        include_bytes!("state-items-1.to").as_slice(),
+        include_bytes!("state-items-get-1.to").as_slice(),
+        include_bytes!("state-multi-slots-3.to").as_slice(),
+        include_bytes!("state-multi-slots-8.to").as_slice(),
+        include_bytes!("state-multi-delete-2.to").as_slice(),
+        include_bytes!("state-multi-delete-8.to").as_slice(),
+        include_bytes!("state-math-negative-quantity.to").as_slice(),
+        include_bytes!("state-math-underflow.to").as_slice(),
+        include_bytes!("state-math-address.to").as_slice(),
+        include_bytes!("state-int-pointer.to").as_slice(),
+        include_bytes!("state-decimal-pointer.to").as_slice(),
+    ] {
+        cases.check("typed", image, "run", true);
+        cases.check("signature", image, "run", false);
+        cases.check("other_state_type", image, "run", false);
+    }
+    for image in [
+        include_bytes!("state-multi-slots-3.to").as_slice(),
+        include_bytes!("state-multi-slots-8.to").as_slice(),
+    ] {
+        cases.check("state_order", image, "run", false);
+        let duplicate = rewrite(image, |c| c.states[1].name = c.states[0].name.clone());
+        cases.check("duplicate_state", &duplicate, "run", false);
     }
 
     // Typed Boolean writes count the same slot after SET and again after DEL.

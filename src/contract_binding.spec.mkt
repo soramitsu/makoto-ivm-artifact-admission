@@ -146,7 +146,9 @@ pub struct Declared {
 /// single-slot rules above. Returns zero outside the general shape.
 pub fn declared_count(image: &[u8], after_interface: usize) -> usize
     ensures result == 0 || (result >= 2 && result <= 8);
-/// Call only after select succeeded on the same image.
+/// For a C10 writer the directory starts one byte earlier. Require scalar
+/// declarations and compare the ordered projection to the signed manifest.
+/// Inspect only after select or state_writer_interface on the same image.
 pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<Declared>;
 
 /// Scalar record execution supports Int, Decimal, Quantity, Bool, String,
@@ -281,7 +283,7 @@ pub fn state_reader_interface(
     selector_size: usize,
 ) -> Option<PublicInterface>;
 
-/// Bind the Unit entry with one declared scalar supported by record_type
+/// Bind the Unit entry with one to eight distinct scalars supported by record_type
 /// (Iroha 07ff34887b contract_typed), with at least one wildcard or
 /// state key in the write list. Rust a1fce15b31 accepts an empty read list
 /// in this case. A read-only wildcard never covers a write. The caller

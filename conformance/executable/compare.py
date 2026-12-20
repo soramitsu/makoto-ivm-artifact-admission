@@ -26,8 +26,8 @@ STREAMS = (
      "1b07f7aef71d13d7703db989685c0d9ea11ea52cb64271223ecbdbe79794e0e6"),
     ("state-reader", "unit.rs", CRATES + SIGNING, "27 signed state reader",
      "abf6ca47c673d6cfae996bc6431a10ca964440c3a693c1376f66d60e65ccc95a"),
-    ("state-writer", "unit.rs", CRATES + SIGNING, "72 signed state writer",
-     "2b87dcbe6798b8103cd99cafc28210bed5f6e5aea7a3fbb112f21537ffd6d309"),
+    ("state-writer", "unit.rs", CRATES + SIGNING, "109 signed state writer",
+     "fd72be507fae2f40c2f940df4936c57a4b7d8cf43c8defa061a2fe3652e3443f"),
     ("unit", "unit.rs", CRATES + SIGNING, "68 signed Unit",
      "42dd9a94c1116f9af8067f010831723226be8128387e05e5dc8327bb45261fba"),
 )

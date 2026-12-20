@@ -448,7 +448,7 @@ fn state_projection(
         return Binding::Accepted;
     }
     if listed_count(&image, &cntr, 10) != Some(1) {
-        return states_projection(&image, &cntr, &entry, &manifest, &signed);
+        return states_projection(&image, &cntr, &entry, &manifest, &signed, profile);
     }
     let slot = match state_field(&image, &cntr) {
         Some(v) => v,
@@ -660,6 +660,7 @@ fn states_projection(
     entry: &Fields,
     manifest: &[u8],
     signed: &Fields,
+    profile: Profile,
 ) -> Binding {
     let n = match listed_count(&image, &cntr, 10) {
         Some(v) => v,
@@ -705,7 +706,7 @@ fn states_projection(
         };
         let scalar = single_node(&image, &parts);
         let key: Option<u8> = if scalar { None } else { typed_map(&image, &parts) };
-        if !scalar && key == None {
+        if !scalar && (key == None || profile == Profile::C10AbiV1) {
             return Binding::Unsupported;
         }
         let tag = match key {
@@ -721,7 +722,7 @@ fn states_projection(
                 return Binding::BadImage;
             }
         };
-        if !identifier(&image, name, false) {
+        if !source_name(&image, name, false, profile == Profile::BaselineAbiV1) {
             return Binding::BadImage;
         }
         let mut j = 0usize;
@@ -779,7 +780,7 @@ fn states_projection(
 }
 
 pub fn declared_count(image: &[u8], after_interface: usize) -> usize {
-    let cntr = match fields(&image, 97, after_interface, 14) {
+    let cntr = match fields(&image, interface_start(&image), after_interface, 14) {
         Some(v) => v,
         None => {
             return 0;
@@ -796,7 +797,7 @@ pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<De
     if index >= n {
         return None;
     }
-    let cntr = match fields(&image, 97, after_interface, 14) {
+    let cntr = match fields(&image, interface_start(&image), after_interface, 14) {
         Some(v) => v,
         None => {
             return None;
@@ -2113,6 +2114,12 @@ fn public_access(
             && equals(&image, &entry, 7, &empty)
             && equals(&image, &entry, 8, &empty)
             && (equals(&image, &entry, 9, &none) || equals(&image, &entry, 9, &complete));
+    }
+    if state == PublicState::Writer && listed_count(&image, &cntr, 10) != Some(1) {
+        return !equals(&image, &entry, 8, &empty)
+            && equals(&image, &entry, 9, &complete)
+            && states_projection(&image, &cntr, &entry, &manifest, &signed, Profile::C10AbiV1)
+                == Binding::Accepted;
     }
     let slot = match scalar_field(&image, &cntr) {
         Some(v) => v,

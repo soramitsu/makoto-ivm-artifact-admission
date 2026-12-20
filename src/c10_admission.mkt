@@ -257,7 +257,9 @@ fn permitted(services: Services, number: u32) -> bool {
             || (number >= 0x50 && number <= 0x52)
             || (number >= 0x10031 && number <= 0x10033)
             || (number >= 0x10100 && number <= 0x1011a)
-            || (number >= 0x10120 && number <= 0x10130),
+            || (number >= 0x10120 && number <= 0x10130)
+            || number == 0x10140
+            || number == 0x10144,
     }
 }
 

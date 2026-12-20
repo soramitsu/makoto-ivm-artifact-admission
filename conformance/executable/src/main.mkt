@@ -144,37 +144,77 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
     let first = size();
     let entry = size();
     let frame = size();
-    let n = size();
-    let name = match contract_binding::scalar_name(&image, v.directory) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    if n == 0 || name.end > v.directory || name.end - name.start != n {
+    let count = if cmd == 15 { size() } else { 1usize };
+    if count == 0
+        || count > 8
+        || (count > 1 && contract_binding::declared_count(&image, v.directory) != count) {
         return false;
     }
-    let mut i: usize = 0;
-    while i < n
-        decreases n - i
+    let mut index = 0usize;
+    while index < count
+        decreases count - index
     {
-        let expected = byte();
-        if image[name.start + i] != expected {
+        let n = size();
+        let mut declared_tag = 0u8;
+        let mut start = 0usize;
+        let mut end = 0usize;
+        if count == 1 {
+            match contract_binding::scalar_name(&image, v.directory) {
+                Some(v) => {
+                    start = v.start;
+                    end = v.end;
+                }
+                None => {
+                    return false;
+                }
+            }
+        } else {
+            let row = match contract_binding::declared(&image, v.directory, index) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if row.map || row.access != BoolAccess::Write {
+                return false;
+            }
+            declared_tag = row.tag;
+            start = row.name.start;
+            end = row.name.end;
+        }
+        if n == 0 || start >= end || end > v.directory || end - start != n {
             return false;
         }
-        i += 1;
-    }
-    let tag = if cmd == 15 { byte() } else { 3u8 };
-    let other = if tag == 0 { 3u8 } else { 0u8 };
-    let access = contract_binding::record_access(&image, v.directory, tag);
-    let boolean = contract_binding::bool_access(&image, v.directory);
-    if contract_binding::scalar_tag(&image, v.directory) != Some(tag)
-        || access == BoolAccess::Unavailable
-        || (cmd == 15 && access != BoolAccess::Write)
-        || (tag == 3 && boolean != access)
-        || (tag != 3 && boolean != BoolAccess::Unavailable)
-        || contract_binding::record_access(&image, v.directory, other) != BoolAccess::Unavailable {
-        return false;
+        let mut i: usize = 0;
+        while i < n
+            decreases n - i
+        {
+            let expected = byte();
+            if image[start + i] != expected {
+                return false;
+            }
+            i += 1;
+        }
+        let tag = if cmd == 15 { byte() } else { 3u8 };
+        if count > 1 {
+            if declared_tag != tag || contract_binding::scalar_tag(&image, v.directory) != None {
+                return false;
+            }
+        } else {
+            let other = if tag == 0 { 3u8 } else { 0u8 };
+            let access = contract_binding::record_access(&image, v.directory, tag);
+            let boolean = contract_binding::bool_access(&image, v.directory);
+            if contract_binding::scalar_tag(&image, v.directory) != Some(tag)
+                || access == BoolAccess::Unavailable
+                || (cmd == 15 && access != BoolAccess::Write)
+                || (tag == 3 && boolean != access)
+                || (tag != 3 && boolean != BoolAccess::Unavailable)
+                || contract_binding::record_access(&image, v.directory, other)
+                    != BoolAccess::Unavailable {
+                return false;
+            }
+        }
+        index += 1;
     }
     if used < 48 || used > image.len() {
         return false;
