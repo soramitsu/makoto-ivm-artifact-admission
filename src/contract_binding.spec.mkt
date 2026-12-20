@@ -211,8 +211,11 @@ pub struct PublicInterface {
 }
 
 /// Extend unit_interface to ordinary Kotoage and View entries returning
-/// Bool with zero or one Bool argument or Int with one required Int argument.
-/// Rust's EntrypointValueKindV1::Int denotes a signed 512-bit pointer value.
+/// Bool with zero through sixteen Bool arguments or Int with one required
+/// Int argument. Each Boolean parameter contributes one public word in
+/// declaration order. Names must be distinct and at most 64 bytes. This
+/// local bound is stricter than Rust's MAX_ENTRYPOINT_ARGUMENT_WORDS.
+/// Rust passes each signed 512-bit integer value through a typed pointer.
 /// Validate parameter names in the value namespace. In particular Rust's
 /// is_canonical_kotodama_identifier accepts "amount" as a parameter even
 /// though the language reserves that spelling as a type. Bind name and type,

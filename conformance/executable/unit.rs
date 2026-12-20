@@ -35,6 +35,7 @@ fn rewrite(image: &[u8], mutate: impl FnOnce(&mut EmbeddedContractInterfaceV1)) 
 #[derive(Default)]
 struct Cases {
     result: Option<&'static str>,
+    multi_bool: bool,
     out: Vec<u8>,
     yes: usize,
     no: usize,
@@ -136,6 +137,7 @@ impl Cases {
         assert_eq!(accepted, want, "{label}: {:?}", verified.as_ref().err());
         let positive = match self.result {
             None => 3,
+            Some("bool") if self.multi_bool => 9,
             Some("bool") => 5,
             Some("int") => 7,
             _ => unreachable!(),
@@ -377,7 +379,128 @@ fn int_cases() -> io::Result<()> {
     io::stdout().write_all(&cases.out)
 }
 
+fn flags(kind: &str, count: usize, expression: &str) -> Vec<u8> {
+    let params = (0..count)
+        .map(|i| format!("bool flag{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    boolean(kind, &params, expression)
+}
+
+fn multi_bool_cases() -> io::Result<()> {
+    let mut cases = Cases {
+        result: Some("bool"),
+        multi_bool: true,
+        ..Cases::default()
+    };
+    for count in 2..=16 {
+        let identity = flags("kotoage", count, &format!("flag{}", count - 1));
+        cases.check("last", &identity, "run", true);
+    }
+    for (label, image) in [
+        ("first", flags("kotoage", 16, "flag0")),
+        ("middle", flags("kotoage", 16, "flag8")),
+        ("view", flags("view", 3, "flag1")),
+        (
+            "renamed",
+            boolean("kotoage", "bool amount, bool enabled", "amount"),
+        ),
+        ("and", flags("kotoage", 2, "flag0 && flag1")),
+    ] {
+        cases.check(label, &image, "run", true);
+    }
+    let pair = flags("kotoage", 2, "flag1");
+    controls(&mut cases, &pair, &pair, "int");
+    let many = flags("kotoage", 16, "flag15");
+    cases.check(
+        "duplicate",
+        &rewrite(&many, |c| {
+            let entry = &mut c.entrypoints[0];
+            entry.params[15].name = "flag0".into();
+            entry.argument_schema.as_mut().unwrap().fields[15].name = "flag0".into();
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "keyword",
+        &rewrite(&many, |c| {
+            let entry = &mut c.entrypoints[0];
+            entry.params[15].name = "hajimari".into();
+            entry.argument_schema.as_mut().unwrap().fields[15].name = "hajimari".into();
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "wrong_order",
+        &rewrite(&many, |c| {
+            c.entrypoints[0]
+                .argument_schema
+                .as_mut()
+                .unwrap()
+                .fields
+                .swap(14, 15)
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "last_argument_missing",
+        &rewrite(&many, |c| {
+            c.callables[0].arguments.nodes.pop();
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "last_parameter_missing",
+        &rewrite(&many, |c| {
+            c.entrypoints[0].params.pop();
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "last_schema_field_missing",
+        &rewrite(&many, |c| {
+            c.entrypoints[0]
+                .argument_schema
+                .as_mut()
+                .unwrap()
+                .fields
+                .pop();
+        }),
+        "run",
+        false,
+    );
+    let int = integer("kotoage", "value");
+    let descriptor = ProgramMetadata::parse_for_profile(&int, ABI)
+        .unwrap()
+        .contract_interface
+        .unwrap();
+    cases.check(
+        "last_callable_type",
+        &rewrite(&many, |c| {
+            c.callables[0].arguments.nodes[15] = descriptor.callables[0].arguments.nodes[0].clone();
+        }),
+        "run",
+        false,
+    );
+    cases.out.push(0);
+    eprintln!(
+        "{} signed multi-Bool entry decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}
+
 fn main() -> io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--multi-bool") {
+        return multi_bool_cases();
+    }
     if std::env::args().nth(1).as_deref() == Some("--int") {
         return int_cases();
     }

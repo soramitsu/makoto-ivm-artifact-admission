@@ -38,11 +38,13 @@ The standalone checker also replays 68 signed decisions from the pinned Kotodama
 
 ## Signed C10 Boolean entries
 
-`c10_admission::public_call` accepts the same Unit entries and also public Bool-returning Kotoage or View entries with zero parameters or one Bool parameter. The verifier matches the source name and type to the original compact argument schema and both CS1 tables. The same limits on code, state and effects apply. `unit` continues to refuse every Boolean result.
+`c10_admission::public_call` accepts the same Unit entries and also public Bool-returning Kotoage or View entries with zero through sixteen Bool parameters. The verifier matches every source name and type to the original compact argument schema and both CS1 tables. Parameter names are distinct and at most 64 bytes long. The same limits on code, state and effects apply. `unit` continues to refuse every Boolean result.
 
-For a parameterized entry, `Program.schema_start` and `Program.schema_end` delimit the original compact schema body inside the immutable image. The execution owner checks the canonical argument record against that schema before entering the selected frame. `Program.argument_words` is one for the supported parameter and zero when absent. `Program.bool_result` selects a single public Boolean result word. The runtime must require exactly 0 or 1, even when the signed image passed preparation.
+For a parameterized entry, `Program.schema_start` and `Program.schema_end` delimit the original compact schema body inside the immutable image. The execution owner checks the canonical argument record against that schema before entering the selected frame. `Program.argument_words` counts one word per parameter in declaration order. The sixteen-word bound is local to this profile. `Program.bool_result` selects a single public Boolean result word. The runtime must require exactly 0 or 1, even when the signed image passed preparation.
 
 The 24 signed Boolean comparisons use Kotodama constants, identity functions, a renamed parameter, views and a noncanonical result produced at runtime. Rust admits seven and refuses seventeen, including failures of the parameter name, argument type, schema, result declaration, callable tables, selector and signed projection.
+
+The separate 44-case multi-argument corpus includes all arities from two to sixteen. The first binding compiles `seiyaku Sample { kotoage fn run(bool flag0, bool flag1) authorize(anyone) -> bool { flag1 } }`. Rust admits twenty cases covering first, middle and last positions, renamed parameters, a View and conjunction. Its twenty-four refusals include duplicate and reserved names, reordered fields, and mismatched types and counts at the end of a sixteen-word table.
 
 ## Signed C10 Int entries
 

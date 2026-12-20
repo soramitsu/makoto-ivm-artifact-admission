@@ -184,19 +184,23 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
         return false;
     }
     match loaded {
-        None => cmd == 4 || cmd == 6 || cmd == 8,
+        None => cmd == 4 || cmd == 6 || cmd == 8 || cmd == 10,
         Some(v) => {
-            if cmd != 3 && cmd != 5 && cmd != 7 {
+            if cmd != 3 && cmd != 5 && cmd != 7 && cmd != 9 {
                 return false;
             }
             let first = size();
             let entry = size();
             let frame = size();
             let mut arguments: usize = 0;
-            if cmd == 5 || cmd == 7 {
+            let boolean = cmd == 5 || cmd == 9;
+            if boolean || cmd == 7 {
                 arguments = size();
                 let kind = byte();
-                if (cmd == 5 && kind != 1) || (cmd == 7 && kind != 2) {
+                if (boolean && kind != 1)
+                    || (cmd == 7 && kind != 2)
+                    || (cmd == 5 && arguments > 1)
+                    || (cmd == 9 && (arguments < 2 || arguments > 16)) {
                     return false;
                 }
             }
@@ -217,7 +221,7 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
                     != Some(arguments) {
                 return false;
             }
-            v.bool_result == (cmd == 5)
+            v.bool_result == boolean
                 && v.int_result == (cmd == 7)
                 && v.argument_words == arguments
                 && v.first == first

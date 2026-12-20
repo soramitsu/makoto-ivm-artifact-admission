@@ -2016,7 +2016,9 @@ fn public_arguments(
             return None;
         }
         let ok = typed_arguments(&image, &entry, &call, kind == PublicKind::Int, &mut args);
-        if !ok || args.words != 1 {
+        // public_members has checked every schema leaf, bounded the Boolean
+        // table to sixteen words and required exactly one word for Int.
+        if !ok {
             return None;
         }
     }

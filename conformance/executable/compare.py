@@ -16,6 +16,8 @@ STREAMS = (
      "f330dd0c78a6aa9991fae71a6937a3d686211ffed90e8d8353bccf20b5bf336c"),
     ("bool", "unit.rs", CRATES + SIGNING, "24 signed Bool",
      "93a6bb82b80ed4667b36f94ba8bf996110d4af7cb46d89679e0ff375f9449809"),
+    ("multi-bool", "unit.rs", CRATES + SIGNING, "44 signed multi-argument Bool",
+     "ca57c917f3c74b6375ab7244d548a7c0f9b203f246a311a9c1fac314c06171d1"),
     ("int", "unit.rs", CRATES + SIGNING, "26 signed Int",
      "775258f822f5fc710a0711ea78e51db84eac5123d5fff9fe14bc5e87d8d2c978"),
     ("unit", "unit.rs", CRATES + SIGNING, "68 signed Unit",
@@ -24,7 +26,7 @@ STREAMS = (
 
 
 def generate(args, source, crates, name, work):
-    # The three signed entry suites use the same compiler and verifier.
+    # The signed entry suites use the same compiler and verifier.
     oracle = work / Path(source).stem
     if not oracle.exists():
         build = [args.rustc, "--edition=2024", "-C", "strip=debuginfo"]
@@ -32,7 +34,7 @@ def generate(args, source, crates, name, work):
             path = getattr(args, f"{crate}_rlib").resolve(strict=True)
             build.extend(["-L", f"dependency={path.parent}", "--extern", f"{crate}={path}"])
         subprocess.run([*build, HERE / source, "-o", oracle], check=True)
-    return subprocess.check_output([oracle, "--" + name] if name in ("bool", "int") else [oracle])
+    return subprocess.check_output([oracle, "--" + name] if name in ("bool", "multi-bool", "int") else [oracle])
 
 
 def main():
