@@ -2229,6 +2229,32 @@ fn public_arguments(
     typed_arguments(&image, &entry, &call)
 }
 
+// Keep the reviewed writer narrower than the stateless public argument
+// profile. Its signed descriptor, CALL schema and parameter names have
+// already been checked by typed_arguments. Neither a Boolean map nor a
+// group of scalars opens as one Boolean slot.
+fn arguments_allowed(
+    image: &[u8],
+    cntr: &Fields,
+    state: PublicState,
+    bound: BoundArguments,
+) -> bool {
+    if state == PublicState::Empty || bound.args.words == 0 {
+        return true;
+    }
+    if state != PublicState::Writer
+        || bound.args.words != 1
+        || bound.integers != 0
+        || image.len() < 48
+        || image[6] != 0 {
+        return false;
+    }
+    match scalar_field(&image, &cntr) {
+        Some(slot) => image[slot.start[1] + 8] == 3,
+        None => false,
+    }
+}
+
 fn public_entry(
     image: &[u8],
     cntr: &Fields,
@@ -2280,7 +2306,7 @@ fn public_entry(
             return None;
         }
     };
-    if state != PublicState::Empty && bound.args.words != 0 {
+    if !arguments_allowed(&image, &cntr, state, bound) {
         return None;
     }
     let names = match present(&manifest, &signed, 8) {
@@ -2522,6 +2548,44 @@ pub fn unit_interface(
         }
         None => None,
     }
+}
+
+#[test]
+fn only_a_single_boolean_writer_can_take_a_state_argument() {
+    // One EmbeddedStateDescriptor named balance with the Bool leaf.
+    let slot = b"\x01\x00\x00\x00\x00\x00\x00\x00\x13\x08\x07balance\x09\x01\x00\x00\x00\x00\x00\x00\x00\x03";
+    let mut image = [0u8; 76];
+    let mut cntr = Fields { start: [0usize; 16], end: [0usize; 16] };
+    cntr.start[10] = 48;
+    cntr.end[10] = image.len();
+    let mut i = 0usize;
+    while i < slot.len()
+        decreases slot.len() - i
+    {
+        image[48 + i] = slot[i];
+        i += 1;
+    }
+    let args = Arguments { start: 0, end: 40, words: 1 };
+    let mut input = BoundArguments { args: args, integers: 0 };
+    let writer = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    let reader = arguments_allowed(&image, &cntr, PublicState::Reader, input);
+    input.integers = 1;
+    let integer = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    input.integers = 0;
+    input.args.words = 2;
+    let pair = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    input.args.words = 1;
+    image[6] = 1;
+    let trace = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    image[6] = 0;
+    image[75] = 0;
+    let other = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    image[75] = 3;
+    image[48] = 2;
+    let group = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    input.args.words = 0;
+    let empty = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    assert writer && !reader && !integer && !pair && !trace && !other && !group && empty;
 }
 
 #[test]

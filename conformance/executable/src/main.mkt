@@ -135,16 +135,17 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
     let v = match program {
         Some(v) => v,
         None => {
-            return cmd == 14 || cmd == 16;
+            return cmd == 14 || cmd == 16 || cmd == 20;
         }
     };
-    if cmd != 13 && cmd != 15 {
+    let writer = cmd == 15 || cmd == 19;
+    if cmd != 13 && !writer {
         return false;
     }
     let first = size();
     let entry = size();
     let frame = size();
-    let count = if cmd == 15 { size() } else { 1usize };
+    let count = if writer { size() } else { 1usize };
     let ndecl = contract_binding::declared_count(&image, v.directory);
     let map = count == 1 && ndecl == 1;
     if count == 0 || count > contract_binding::C10_STATES || (count > 1 && ndecl != count) {
@@ -175,7 +176,7 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
                     return false;
                 }
             };
-            let required = if cmd == 15 { BoolAccess::Write } else { BoolAccess::Read };
+            let required = if writer { BoolAccess::Write } else { BoolAccess::Read };
             if row.map != map || (map && row.key != 3) || row.access != required {
                 return false;
             }
@@ -205,7 +206,7 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
                 return false;
             }
         }
-        let tag = if cmd == 15 || map { byte() } else { 3u8 };
+        let tag = if writer || map { byte() } else { 3u8 };
         if map || count > 1 {
             if declared_tag != tag || contract_binding::scalar_tag(&image, v.directory) != None {
                 return false;
@@ -216,7 +217,7 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
             let boolean = contract_binding::bool_access(&image, v.directory);
             if contract_binding::scalar_tag(&image, v.directory) != Some(tag)
                 || access == BoolAccess::Unavailable
-                || (cmd == 15 && access != BoolAccess::Write)
+                || (writer && access != BoolAccess::Write)
                 || (tag == 3 && boolean != access)
                 || (tag != 3 && boolean != BoolAccess::Unavailable)
                 || contract_binding::record_access(&image, v.directory, other)
@@ -237,11 +238,35 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
         bound |= (image[7 + byte_index] as u64) << (8 * byte_index) as u32;
         byte_index += 1;
     }
+    if cmd == 19 {
+        // This writer carries the original compact schema from Rust.
+        let arguments = size();
+        let kind = byte();
+        let schema = size();
+        if arguments != 1
+            || arguments != v.argument_words
+            || kind != 0
+            || v.schema_end > v.directory
+            || v.schema_start >= v.schema_end
+            || schema != v.schema_end - v.schema_start
+            || contract_binding::boolean_count(&image, v.schema_start, v.schema_end) != Some(1) {
+            return false;
+        }
+        let mut i = 0usize;
+        while i < schema
+            decreases schema - i
+        {
+            let expected = byte();
+            if image[v.schema_start + i] != expected {
+                return false;
+            }
+            i += 1;
+        }
+    } else if v.argument_words != 0 || v.schema_start != 0 || v.schema_end != 0 {
+        return false;
+    }
     !v.bool_result
         && !v.int_result
-        && v.argument_words == 0
-        && v.schema_start == 0
-        && v.schema_end == 0
         && v.first == first
         && v.entry_pc == entry
         && v.frame_bytes == frame
@@ -350,7 +375,7 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
         }
         return check_state(&image, used, cmd, reader);
     }
-    if cmd == 15 || cmd == 16 {
+    if cmd == 15 || cmd == 16 || cmd == 19 || cmd == 20 {
         if loaded != None || reader != None {
             return false;
         }

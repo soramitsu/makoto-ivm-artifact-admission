@@ -176,6 +176,7 @@ impl Cases {
         });
         assert_eq!(accepted, want, "{label}: {:?}", verified.as_ref().err());
         let positive = match self.result {
+            Some("()") if matches!(self.state, Some(StateProbe::Write)) => 19,
             Some("()") => 17,
             Some(_) if self.mixed => 11,
             None if matches!(self.state, Some(StateProbe::Read)) => 13,
@@ -244,6 +245,11 @@ impl Cases {
                     "int" => 2,
                     _ => unreachable!(),
                 });
+                if self.state.is_some() {
+                    let schema = entry.argument_schema.as_ref().unwrap();
+                    let frame = norito::encode_canonical(schema).unwrap();
+                    self.bytes(&frame[40..]);
+                }
             }
         } else {
             self.no += 1;
@@ -302,18 +308,7 @@ fn bool_cases() -> io::Result<()> {
     io::stdout().write_all(&cases.out)
 }
 
-fn controls(cases: &mut Cases, identity: &[u8], result_image: &[u8], other_type: &str) {
-    for label in [
-        "other_parameter",
-        "other_return",
-        "other_key",
-        "signature",
-        "registered_hash",
-        "frame_tail",
-    ] {
-        cases.check(label, identity, "run", false);
-    }
-    cases.check("wrong_selector", identity, "other", false);
+fn argument_controls(cases: &mut Cases, identity: &[u8], other_type: &str) {
     cases.check(
         "missing_schema",
         &rewrite(identity, |c| c.entrypoints[0].argument_schema = None),
@@ -348,6 +343,21 @@ fn controls(cases: &mut Cases, identity: &[u8], result_image: &[u8], other_type:
         "run",
         false,
     );
+}
+
+fn controls(cases: &mut Cases, identity: &[u8], result_image: &[u8], other_type: &str) {
+    for label in [
+        "other_parameter",
+        "other_return",
+        "other_key",
+        "signature",
+        "registered_hash",
+        "frame_tail",
+    ] {
+        cases.check(label, identity, "run", false);
+    }
+    cases.check("wrong_selector", identity, "other", false);
+    argument_controls(cases, identity, other_type);
     cases.check(
         "missing_return_type",
         &rewrite(result_image, |c| c.entrypoints[0].return_type = None),
@@ -1171,6 +1181,35 @@ fn writer_cases() -> io::Result<()> {
         changed[at..at + 4].copy_from_slice(&new.to_le_bytes());
         cases.check(label, &changed, "run", false);
     }
+
+    // Carry the verified Bool schema and the state declaration in the
+    // same case, including a second accepted spelling of the parameter.
+    cases.result = Some("()");
+    let reviewed = include_bytes!("state-block-argument-write.to");
+    cases.check("reviewed_writer", reviewed, "run", true);
+    let renamed = rewrite(reviewed, |c| {
+        let entry = &mut c.entrypoints[0];
+        entry.params[0].name = "ready".into();
+        entry.argument_schema.as_mut().unwrap().fields[0].name = "ready".into();
+    });
+    cases.check("renamed_writer", &renamed, "run", true);
+    for label in [
+        "other_parameter",
+        "other_write_key",
+        "other_state_type",
+        "signature",
+        "registered_hash",
+    ] {
+        cases.check(label, reviewed, "run", false);
+    }
+    cases.check("wrong_selector", reviewed, "other", false);
+    argument_controls(&mut cases, reviewed, "int");
+    cases.check(
+        "no_write_claim",
+        &rewrite(reviewed, |c| c.entrypoints[0].write_keys.clear()),
+        "run",
+        false,
+    );
     cases.out.push(0);
     eprintln!(
         "{} signed state writer decisions ({} accepted, {} refused)",
