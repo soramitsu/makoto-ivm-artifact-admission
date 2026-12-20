@@ -1,3 +1,4 @@
+use contract_binding::BoolAccess;
 use program_header::Profile;
 fn byte() -> u8
     uses io
@@ -128,16 +129,23 @@ fn standalone(image: &mut [u8], cmd: u8) -> bool
     }
 }
 
-fn check_reader(image: &[u8], used: usize, cmd: u8, reader: Option<c10_admission::Program>) -> bool
+fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission::Program>) -> bool
     uses io
 {
-    let v = match reader {
+    let v = match program {
         Some(v) => v,
         None => {
-            return cmd == 14;
+            return cmd == 14 || cmd == 16;
         }
     };
-    if cmd != 13 {
+    if cmd != 13 && cmd != 15 {
+        return false;
+    }
+    let access = contract_binding::bool_access(&image, v.directory);
+    if access == BoolAccess::Unavailable
+        || (cmd == 15 && access != BoolAccess::Write)
+        || contract_binding::record_access(&image, v.directory, 3) != access
+        || contract_binding::record_access(&image, v.directory, 0) != BoolAccess::Unavailable {
         return false;
     }
     let first = size();
@@ -225,6 +233,17 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
         &selector,
         name,
     );
+    let writer = c10_admission::state_writer(
+        &image,
+        used,
+        &manifest,
+        n,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        name,
+    );
     let unit = c10_admission::unit(
         &image,
         used,
@@ -247,9 +266,31 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
         if loaded != None {
             return false;
         }
-        return check_reader(&image, used, cmd, reader);
+        // A read-only program can also carry complete write hints.
+        // The writer mode requires that additional access claim.
+        match reader {
+            Some(v) => {
+                let access = contract_binding::bool_access(&image, v.directory);
+                if (access == BoolAccess::Write && writer != reader)
+                    || (access != BoolAccess::Write && writer != None) {
+                    return false;
+                }
+            }
+            None => {
+                if writer != None {
+                    return false;
+                }
+            }
+        }
+        return check_state(&image, used, cmd, reader);
     }
-    if reader != None {
+    if cmd == 15 || cmd == 16 {
+        if loaded != None || reader != None {
+            return false;
+        }
+        return check_state(&image, used, cmd, writer);
+    }
+    if reader != None || writer != None {
         return false;
     }
     match loaded {

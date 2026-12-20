@@ -32,12 +32,18 @@ fn rewrite(image: &[u8], mutate: impl FnOnce(&mut EmbeddedContractInterfaceV1)) 
     out
 }
 
+#[derive(Clone, Copy)]
+enum StateProbe {
+    Read,
+    Write,
+}
+
 #[derive(Default)]
 struct Cases {
     result: Option<&'static str>,
     multi_bool: bool,
     mixed: bool,
-    reader: bool,
+    state: Option<StateProbe>,
     out: Vec<u8>,
     yes: usize,
     no: usize,
@@ -55,8 +61,11 @@ impl Cases {
         let mut manifest = match &verified {
             Ok(v) => v.manifest().clone(),
             Err(_) => {
-                let original = if self.reader {
-                    STATE_READER.to_vec()
+                let original = if let Some(mode) = self.state {
+                    match mode {
+                        StateProbe::Read => STATE_READER.to_vec(),
+                        StateProbe::Write => STATE_WRITER.to_vec(),
+                    }
                 } else if self.result == Some("int") {
                     integer("kotoage", "value")
                 } else if self.result == Some("bool") {
@@ -69,11 +78,11 @@ impl Cases {
                 m.code_hash = Some(contract_code_hash(image));
                 // Bind malformed typed descriptors to their own projection so
                 // the signature alone cannot account for admission refusal.
-                if (self.reader || self.result.is_some())
+                if (self.state.is_some() || self.result.is_some())
                     && let Ok(parsed) = ProgramMetadata::parse_for_profile(image, ABI)
                     && let Some(cntr) = parsed.contract_interface
                 {
-                    if self.reader {
+                    if self.state.is_some() {
                         m.states.as_mut().unwrap()[0].name = cntr.states[0].name.clone();
                     }
                     m.entrypoints = Some(
@@ -107,6 +116,9 @@ impl Cases {
             }
             "other_states" => manifest.states = None,
             "other_state_name" => manifest.states.as_mut().unwrap()[0].name = "head".into(),
+            "other_write_key" => {
+                manifest.entrypoints.as_mut().unwrap()[0].write_keys[0] = "*".into()
+            }
             "other_state_type" => manifest.states.as_mut().unwrap()[0].type_name = "int".into(),
             "other_read_key" => manifest.entrypoints.as_mut().unwrap()[0].read_keys[0] = "*".into(),
             "other_errors" => manifest.error_types = None,
@@ -147,7 +159,8 @@ impl Cases {
         assert_eq!(accepted, want, "{label}: {:?}", verified.as_ref().err());
         let positive = match self.result {
             Some(_) if self.mixed => 11,
-            None if self.reader => 13,
+            None if matches!(self.state, Some(StateProbe::Read)) => 13,
+            None if matches!(self.state, Some(StateProbe::Write)) => 15,
             None => 3,
             Some("bool") if self.multi_bool => 9,
             Some("bool") => 5,
@@ -169,7 +182,7 @@ impl Cases {
             self.size(loaded.entrypoint_pc(selector).unwrap() as usize);
             let call = &loaded.contract_interface().callables[0];
             self.size(call.frame_bytes as usize);
-            if self.reader {
+            if self.state.is_some() {
                 self.bytes(loaded.contract_interface().states[0].name.as_bytes());
             }
             if let Some(ty) = self.result {
@@ -716,7 +729,7 @@ const STATE_READER: &[u8] = include_bytes!("state-reader-a1fce15b31.to");
 
 fn reader_cases() -> io::Result<()> {
     let mut cases = Cases {
-        reader: true,
+        state: Some(StateProbe::Read),
         ..Cases::default()
     };
     let original = STATE_READER;
@@ -795,7 +808,111 @@ fn reader_cases() -> io::Result<()> {
     io::stdout().write_all(&cases.out)
 }
 
+// The pinned artifact builder varies the final deletion and the actual
+// StatePath. Admission covers the reserved name; the execution host applies
+// namespace policy when the caller attempts the write.
+const STATE_WRITER: &[u8] = include_bytes!("state-write-a1fce15b31.to");
+const STATE_CLEAR: &[u8] = include_bytes!("state-clear-a1fce15b31.to");
+const STATE_RESERVED: &[u8] = include_bytes!("state-reserved-a1fce15b31.to");
+
+fn writer_cases() -> io::Result<()> {
+    let mut cases = Cases {
+        state: Some(StateProbe::Write),
+        ..Cases::default()
+    };
+    let original = STATE_WRITER;
+    cases.check("write", original, "run", true);
+    cases.check("clear", STATE_CLEAR, "run", true);
+    cases.check("reserved", STATE_RESERVED, "run", true);
+
+    for (key, accepted) in [
+        ("state:balance", true),
+        ("*", true),
+        ("state:other", true),
+        ("state:balance/subkey", true),
+        ("", false),
+        ("   ", false),
+        ("ledger:account", false),
+    ] {
+        // A write hint covers reads as well. A read hint cannot cover a write.
+        let image = rewrite(original, |c| {
+            let e = &mut c.entrypoints[0];
+            e.read_keys.clear();
+            e.write_keys[0] = key.into();
+        });
+        cases.check(key, &image, "run", accepted);
+    }
+    for read in ["*", "state:balance"] {
+        let image = rewrite(original, |c| {
+            let e = &mut c.entrypoints[0];
+            e.write_keys.clear();
+            e.read_keys[0] = read.into();
+        });
+        cases.check("read_only", &image, "run", false);
+    }
+    cases.check(
+        "state_keyword",
+        &rewrite(original, |c| c.states[0].name = "state".into()),
+        "run",
+        false,
+    );
+    cases.check(
+        "view_cannot_mutate",
+        &rewrite(original, |c| {
+            let view = boolean("view", "", "true");
+            let interface = ProgramMetadata::parse_for_profile(&view, ABI)
+                .unwrap()
+                .contract_interface
+                .unwrap();
+            c.entrypoints[0].kind = interface.entrypoints[0].kind;
+        }),
+        "run",
+        false,
+    );
+    cases.check("other_selector", original, "absent", false);
+    for label in [
+        "other_states",
+        "other_state_name",
+        "other_state_type",
+        "other_read_key",
+        "other_write_key",
+        "other_entry",
+        "other_key",
+        "signature",
+        "registered_hash",
+    ] {
+        cases.check(label, original, "run", false);
+    }
+    let parsed = ProgramMetadata::parse_for_profile(original, ABI).unwrap();
+    let section = parsed.literal_section.unwrap();
+    let mut changed = original.to_vec();
+    changed[section.data_end - 1] ^= 1;
+    cases.check("false_record_digest", &changed, "run", false);
+    for (label, index, old, new) in [
+        ("missing_false", 6, 0x3448_0002u32, 0x3448_0003u32),
+        ("unknown_set", 10, 0x6000_0051, 0x60ff_ffff),
+        ("bad_return", 24, 0x4800_4000, 0x4800_8000),
+    ] {
+        let at = parsed.code_offset + 4 * index;
+        let mut changed = original.to_vec();
+        assert_eq!(changed[at..at + 4], old.to_le_bytes());
+        changed[at..at + 4].copy_from_slice(&new.to_le_bytes());
+        cases.check(label, &changed, "run", false);
+    }
+    cases.out.push(0);
+    eprintln!(
+        "{} signed state writer decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}
+
 fn main() -> io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--state-writer") {
+        return writer_cases();
+    }
     if std::env::args().nth(1).as_deref() == Some("--state-reader") {
         return reader_cases();
     }

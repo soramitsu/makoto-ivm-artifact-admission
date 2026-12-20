@@ -244,6 +244,7 @@ enum Services {
     Pure,
     Integer,
     StateReader,
+    StateWriter,
 }
 
 // The signed shape determines which subset of the contract ABI can run.
@@ -252,6 +253,9 @@ fn permitted(services: Services, number: u32) -> bool {
         Services::Pure => false,
         Services::Integer => number == 0xe0 || (number >= 0x10104 && number <= 0x1010f),
         Services::StateReader => number == 0x10031 || number == 0x10032,
+        Services::StateWriter => (number >= 0x50 && number <= 0x52)
+            || number == 0x10031
+            || number == 0x10032,
     }
 }
 
@@ -353,7 +357,7 @@ pub fn public_call(
         &selector,
         selector_size,
     );
-    checked_call(&image, used, bound, false)
+    checked_call(&image, used, bound, Services::Pure)
 }
 
 pub fn state_reader(
@@ -378,14 +382,39 @@ pub fn state_reader(
         &selector,
         selector_size,
     );
-    checked_call(&image, used, bound, true)
+    checked_call(&image, used, bound, Services::StateReader)
+}
+
+pub fn state_writer(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<Program> {
+    let bound = contract_binding::state_writer_interface(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+    );
+    checked_call(&image, used, bound, Services::StateWriter)
 }
 
 fn checked_call(
     image: &[u8],
     used: usize,
     bound: Option<contract_binding::PublicInterface>,
-    reader: bool,
+    selected: Services,
 ) -> Option<Program> {
     let call = match bound {
         Some(v) => v,
@@ -401,12 +430,10 @@ fn checked_call(
         call.after_interface,
         &mut section,
     );
-    let services = if reader {
-        Services::StateReader
-    } else if call.int_result || call.integer_mask != 0 {
+    let services = if selected == Services::Pure && (call.int_result || call.integer_mask != 0) {
         Services::Integer
     } else {
-        Services::Pure
+        selected
     };
     if status != LiteralStatus::Checked
         || call.relative_pc >= used - section.code_start
@@ -501,4 +528,28 @@ fn state_reader_is_explicit_and_excludes_effects_even_after_halt() {
     let del = protected_words(&code, 0, 12, Services::StateReader);
     assert has && length && !pure && !numeric && !standalone && !missing;
     assert !count && !get && !set && !del;
+}
+
+#[test]
+fn state_writer_permits_only_scalar_state_calls() {
+    let mut code = [0u8, 0, 0, 0x49, 0x50, 0, 0, 0x60, 0, 0x40, 0, 0x48];
+    let get = protected_words(&code, 0, 12, Services::StateWriter);
+    code[4] = 0x51;
+    let set = protected_words(&code, 0, 12, Services::StateWriter);
+    code[4] = 0x52;
+    let del = protected_words(&code, 0, 12, Services::StateWriter);
+    let no_successor = protected_words(&code, 0, 8, Services::StateWriter);
+    code[4] = 0xe0;
+    let publish = protected_words(&code, 0, 12, Services::StateWriter);
+    code[6] = 1;
+    code[4] = 0x31;
+    let has = protected_words(&code, 0, 12, Services::StateWriter);
+    code[4] = 0x32;
+    let length = protected_words(&code, 0, 12, Services::StateWriter);
+    code[4] = 0x33;
+    let count = protected_words(&code, 0, 12, Services::StateWriter);
+    code[4] = 0x38;
+    let scan = protected_words(&code, 0, 12, Services::StateWriter);
+    assert get && set && del && has && length;
+    assert !no_successor && !publish && !count && !scan;
 }

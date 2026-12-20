@@ -63,11 +63,11 @@ pub fn select_arguments(
     arguments: &mut Arguments,
 ) -> Binding;
 
-/// After select, select_arguments or C10 state_reader_interface succeeds on
-/// the same image, recover the single scalar state name if declared. The CNTR
-/// marker begins at offset 48 for C10 or 49 for the baseline profile. Selection compares its one-node CNTR type to the
-/// signed manifest spelling and checks that every entry hint is the wildcard or a
-/// state: key (see Entry hints below).
+/// After baseline selection or C10 state_reader_interface or
+/// state_writer_interface succeeds on this image, recover the declared
+/// scalar name. The CNTR marker begins at offset 48 for C10 or 49 for the
+/// baseline profile. Selection checks the single-node type against the
+/// signed manifest spelling and the hints against the rules below.
 /// Empty state declarations continue to require a complete empty access set.
 pub fn scalar_name(image: &[u8], after_interface: usize) -> Option<Span>;
 
@@ -152,6 +152,10 @@ pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<De
 /// Scalar record execution supports Int, Decimal, Quantity, Bool, String,
 /// bytes, Name and Unit. The ledger must bind a record of the same embedded tag.
 pub fn record_type(tag: u8) -> bool;
+/// After authenticated scalar selection, inspect the complete entry hints
+/// under either header layout. A different record tag returns Unavailable.
+/// Write describes hint coverage. The admitted service set still limits
+/// actual calls, including a state_reader with a write hint.
 pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAccess;
 
 /// On an authenticated single entry, require exactly the global write hint.
@@ -261,6 +265,22 @@ pub fn public_interface(
 /// The owner authenticates the namespace and checks the actual StatePath
 /// against scalar_name at execution time.
 pub fn state_reader_interface(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<PublicInterface>;
+
+/// Bind the state_reader_interface shape with at least one wildcard or
+/// state key in the write list. Rust a1fce15b31 accepts an empty read list
+/// in this case. A read-only wildcard never covers a write. The caller
+/// checks bytecode, namespace policy and actual typed records separately.
+pub fn state_writer_interface(
     image: &[u8],
     used: usize,
     manifest: &[u8],

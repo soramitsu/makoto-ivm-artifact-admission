@@ -296,10 +296,14 @@ fn scalar_field(image: &[u8], cntr: &Fields) -> Option<Fields> {
     }
     Some(parts)
 }
-pub fn scalar_name(image: &[u8], after_interface: usize) -> Option<Span> {
-    // Only after authentication. The C10 header is one byte shorter.
+// Only after authentication. The C10 header is one byte shorter.
+fn interface_start(image: &[u8]) -> usize {
     let marker = b"CNTR";
-    let first = if same(&image, 48, 52, &marker, 0, 4) { 96usize } else { 97usize };
+    if same(&image, 48, 52, &marker, 0, 4) { 96usize } else { 97usize }
+}
+
+pub fn scalar_name(image: &[u8], after_interface: usize) -> Option<Span> {
+    let first = interface_start(&image);
     let cntr = match fields(&image, first, after_interface, 14) {
         Some(v) => v,
         None => {
@@ -884,7 +888,8 @@ fn single_entry_access(image: &[u8], cntr: &Fields) -> BoolAccess {
 }
 
 pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAccess {
-    let cntr = match fields(&image, 97, after_interface, 14) {
+    let first = interface_start(&image);
+    let cntr = match fields(&image, first, after_interface, 14) {
         Some(v) => v,
         None => {
             return BoolAccess::Unavailable;
@@ -2056,18 +2061,24 @@ fn public_result(image: &[u8], entry: &Fields, call: &Fields) -> Option<PublicKi
     None
 }
 
+enum PublicState {
+    Empty,
+    Reader,
+    Writer,
+}
+
 fn public_access(
     image: &[u8],
     cntr: &Fields,
     entry: &Fields,
     manifest: &[u8],
     signed: &Fields,
-    reader: bool,
+    state: PublicState,
 ) -> bool {
     let empty = [0u8; 8];
     let none = [0u8];
     let complete = [1u8, 1, 1];
-    if !reader {
+    if state == PublicState::Empty {
         return equals(&image, &cntr, 10, &empty)
             && projected(&image, &cntr, 10, &manifest, &signed, 9)
             && equals(&image, &entry, 7, &empty)
@@ -2080,11 +2091,12 @@ fn public_access(
             return false;
         }
     };
-    // A complete claim needs a state key or wildcard in either list.
-    // state_projection checks that all hints are of these two classes.
+    // state_projection checks every hint is a state key or wildcard.
+    // A write claim covers reads, while reads cannot authorize a write.
+    let write = !equals(&image, &entry, 8, &empty);
     image[slot.start[1] + 8] == 3
         && equals(&image, &entry, 9, &complete)
-        && (!equals(&image, &entry, 7, &empty) || !equals(&image, &entry, 8, &empty))
+        && (write || (state == PublicState::Reader && !equals(&image, &entry, 7, &empty)))
         && state_projection(&image, &cntr, &entry, &manifest, &signed, Profile::C10AbiV1)
             == Binding::Accepted
 }
@@ -2133,7 +2145,7 @@ fn public_entry(
     selector: &[u8],
     selector_size: usize,
     after: usize,
-    reader: bool,
+    state: PublicState,
 ) -> Option<PublicInterface> {
     let ep = match single(&image, &cntr, 8) {
         Some(v) => v,
@@ -2165,9 +2177,9 @@ fn public_entry(
             return None;
         }
     };
-    if (reader && kind != PublicKind::Unit)
+    if (state != PublicState::Empty && kind != PublicKind::Unit)
         || !public_shape(&image, &entry, &call, kind != PublicKind::Unit)
-        || !public_access(&image, &cntr, &entry, &manifest, &signed, reader) {
+        || !public_access(&image, &cntr, &entry, &manifest, &signed, state) {
         return None;
     }
     let bound = match public_arguments(&image, &entry, &call, kind) {
@@ -2250,7 +2262,7 @@ pub fn public_interface(
         &registered,
         &selector,
         selector_size,
-        false,
+        PublicState::Empty,
     )
 }
 
@@ -2275,7 +2287,32 @@ pub fn state_reader_interface(
         &registered,
         &selector,
         selector_size,
-        true,
+        PublicState::Reader,
+    )
+}
+
+pub fn state_writer_interface(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<PublicInterface> {
+    bind_public(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+        PublicState::Writer,
     )
 }
 
@@ -2289,7 +2326,7 @@ fn bind_public(
     registered: &[u8; 32],
     selector: &[u8],
     selector_size: usize,
-    reader: bool,
+    state: PublicState,
 ) -> Option<PublicInterface> {
     let mut header = Header {
         metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
@@ -2349,7 +2386,7 @@ fn bind_public(
         || !ed25519_dalek::verify_prime_order_prefix(&signer, &signature, &manifest, signed_bytes) {
         return None;
     }
-    public_entry(&image, &cntr, &manifest, &signed, &selector, selector_size, end, reader)
+    public_entry(&image, &cntr, &manifest, &signed, &selector, selector_size, end, state)
 }
 
 pub fn unit_interface(

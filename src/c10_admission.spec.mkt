@@ -123,3 +123,23 @@ pub fn state_reader(
     selector: &[u8],
     selector_size: usize,
 ) -> Option<Program>;
+
+/// Authenticate a single Bool State writer following the signed projection
+/// rules of contract_binding::state_writer_interface. Allow STATE_GET,
+/// STATE_SET, STATE_DEL (0x50 through 0x52), STATE_HAS and STATE_LEN
+/// (0x10031 and 0x10032). Every instruction, including unreachable calls,
+/// is checked. Use the same typed literal and protected frame rules as unit.
+/// Admission verifies the envelope of each NoritoBytes literal. The host
+/// checks the actual scoped path, typed Bool record, scratch and output
+/// allowances, and discards all pending changes on a failed return.
+pub fn state_writer(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<Program>;
