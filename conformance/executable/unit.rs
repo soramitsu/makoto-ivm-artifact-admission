@@ -1000,6 +1000,7 @@ fn writer_cases() -> io::Result<()> {
         include_bytes!("state-multi-contract-abort.to").as_slice(),
         include_bytes!("state-multi-fee-read.to").as_slice(),
         include_bytes!("state-multi-foreign-get.to").as_slice(),
+        include_bytes!("state-block-rollback.to").as_slice(),
         include_bytes!("state-multi-large-set.to").as_slice(),
         include_bytes!("state-multi-large-open.to").as_slice(),
         include_bytes!("state-pair-string.to").as_slice(),
