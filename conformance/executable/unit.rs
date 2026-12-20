@@ -1006,6 +1006,7 @@ fn writer_cases() -> io::Result<()> {
         include_bytes!("state-block-identity.to").as_slice(),
         include_bytes!("state-block-identity-wrong.to").as_slice(),
         include_bytes!("state-balance-read.to").as_slice(),
+        include_bytes!("state-large-write.to").as_slice(),
         include_bytes!("state-multi-large-set.to").as_slice(),
         include_bytes!("state-multi-large-open.to").as_slice(),
         include_bytes!("state-pair-string.to").as_slice(),
