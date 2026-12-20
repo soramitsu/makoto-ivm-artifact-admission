@@ -256,7 +256,7 @@ fn protected_words(image: &[u8], start: usize, used: usize, integer: bool) -> bo
             | ((image[pc + 2] as u32) << 16);
         // The compiler publishes the operand TLV before checked Int negation.
         // Keep the allowlist independent of the broader standalone ABI.
-        if op == 0x60 && (!integer || (args != 0xe0 && (args < 0x10104 || args > 0x10109))) {
+        if op == 0x60 && (!integer || (args != 0xe0 && (args < 0x10104 || args > 0x1010f))) {
             return false;
         }
         if op == 0x4b || !instruction(Profile::C10AbiV1, op, args) {
@@ -354,9 +354,10 @@ pub fn public_call(
         call.after_interface,
         &mut section,
     );
+    let numeric = call.int_result || call.integer_mask != 0;
     if status != LiteralStatus::Checked
         || call.relative_pc >= used - section.code_start
-        || !protected_words(&image, section.code_start, used, call.int_result) {
+        || !protected_words(&image, section.code_start, used, numeric) {
         return None;
     }
     let first = section.code_start - 48;
@@ -416,6 +417,12 @@ fn signed_integer_calls_exclude_other_abi_operations_even_after_halt() {
     let remainder = protected_words(&code, 0, 12, true);
     code[4] = 10;
     let compare = protected_words(&code, 0, 12, true);
-    assert publish && negate && remainder && !no_successor;
-    assert !other_publish && !other_negate && !state && !allocate && !narrowing && !compare;
+    let plain_bool = protected_words(&code, 0, 12, false);
+    code[4] = 15;
+    let greater_equal = protected_words(&code, 0, 12, true);
+    code[4] = 16;
+    let other = protected_words(&code, 0, 12, true);
+    assert publish && negate && remainder && compare && greater_equal && !no_successor;
+    assert !other_publish && !other_negate && !state && !allocate && !narrowing;
+    assert !plain_bool && !other;
 }

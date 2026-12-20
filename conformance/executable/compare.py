@@ -22,6 +22,8 @@ STREAMS = (
      "775258f822f5fc710a0711ea78e51db84eac5123d5fff9fe14bc5e87d8d2c978"),
     ("int-math", "unit.rs", CRATES + SIGNING, "35 signed Int arithmetic",
      "4bc0ca6bc8fa8c3a3be81b7a9dfbbf1c1fb72b73ff7a0cceddbad8f9107f1bb9"),
+    ("mixed", "unit.rs", CRATES + SIGNING, "43 signed mixed Bool and Int",
+     "1b07f7aef71d13d7703db989685c0d9ea11ea52cb64271223ecbdbe79794e0e6"),
     ("unit", "unit.rs", CRATES + SIGNING, "68 signed Unit",
      "42dd9a94c1116f9af8067f010831723226be8128387e05e5dc8327bb45261fba"),
 )

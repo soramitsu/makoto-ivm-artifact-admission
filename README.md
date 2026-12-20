@@ -48,15 +48,21 @@ The separate 45-case multi-argument corpus includes all arities from two to sixt
 
 ## Signed C10 Int entries
 
-`c10_admission::public_call` also accepts a Kotoage or View with one Int parameter and an Int result. Both occupy one table word. Each word points to a typed TLV containing the canonical signed 512-bit Int frame. `Program.int_result` selects this profile and `contract_binding::integer_argument` checks the embedded argument schema. The runtime validates the caller's record and the returned pointer. Parameter names use the value namespace, so `amount` is legal for either Int or Bool.
+`c10_admission::public_call` also accepts a Kotoage or View with one Int parameter and an Int result. Both occupy one table word. Each word points to a typed TLV containing the canonical signed 512-bit Int frame. `Program.int_result` describes the return type. `contract_binding::integer_argument` checks for exactly one Int argument. The runtime validates the caller's record and the returned pointer. Parameter names use the value namespace, so `amount` is legal for either Int or Bool.
 
 The 26 signed Int comparisons include three compiler-generated identities, three independently signed programs whose invalid results require runtime checks, and twenty refusals. The first binding compiles `seiyaku Sample { kotoage fn run(int value) authorize(anyone) -> int { value } }`. The other compiler outputs cover a View and the parameter `amount`. The runtime controls return a null pointer, point at the argument table or omit the result write.
 
-Only this single-Int profile admits `SCALL`. It allows `INPUT_PUBLISH_TLV` (`0xe0`) and checked Int negation, addition, subtraction, multiplication, division and remainder (`0x10104` through `0x10109`). The pinned compiler publishes a guest operand before negation and loads literal pointers with `LDLIT`. All other syscalls, including state access, are outside the subset even if Rust can prepare the image. Unit and Boolean entries still reject all syscalls. Gas, arithmetic faults and the returned pointer require execution-time checks.
+Entries with any Int argument or an Int result admit `SCALL` for `INPUT_PUBLISH_TLV` (`0xe0`), checked Int negation, addition, subtraction, multiplication, division and remainder (`0x10104` through `0x10109`), and the six Int comparisons (`0x1010a` through `0x1010f`). The pinned compiler publishes a guest operand before negation and loads literal pointers with `LDLIT`. All other syscalls, including state access, are outside the subset even if Rust can prepare the image. Unit and Boolean-only entries still reject all syscalls. Gas, arithmetic faults and the returned pointer require execution-time checks.
 
 The separate 35-case arithmetic corpus starts with `seiyaku Sample { kotoage fn run(int value) authorize(anyone) -> int { value + value } }`. Eleven compiler outputs cover all six operations, including chained arithmetic, constants in either operand and a View with a renamed parameter. The 24 refusals cover unknown syscalls, invalid literal references and digest, return and fallthrough checks, typed interface mismatches and authorization evidence.
 
-To regenerate the standalone, Unit, Boolean and Int comparisons, use the following command with libraries from the pinned revision.
+## Signed C10 mixed arguments
+
+A public Kotoage or View with one to sixteen parameters can combine Int and Bool in any order and return either type. The binder checks every parameter against its original name and type, argument schema field and compact CS1 node. Each field occupies one word. For a nonempty table, pass the schema span and argument count to `contract_binding::integer_mask`. Bit `i` is set when word `i` must hold an Int pointer. Clear bits inside the table identify inline Booleans. The call owner validates the corresponding record atoms, pointer frames and execution costs. Baseline `select_arguments` remains Boolean-only.
+
+The mixed comparison checks 43 signed bindings. The 19 admissions include a two-Int sum, conditionals with the Boolean at either end, sixteen Int arguments, alternating types, two Booleans returning an Int and all six comparisons. The 24 refusals cover signed projection mismatches, invalid authorization evidence, changed argument order, duplicate names and disagreements between the source types, embedded schema and CS1 nodes.
+
+To regenerate all standalone and signed comparisons, use the following command with libraries from the pinned revision.
 
 ```sh
 python3 conformance/executable/compare.py --kamotsu "$KAMOTSU" \

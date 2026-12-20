@@ -36,6 +36,7 @@ fn rewrite(image: &[u8], mutate: impl FnOnce(&mut EmbeddedContractInterfaceV1)) 
 struct Cases {
     result: Option<&'static str>,
     multi_bool: bool,
+    mixed: bool,
     out: Vec<u8>,
     yes: usize,
     no: usize,
@@ -136,6 +137,7 @@ impl Cases {
         });
         assert_eq!(accepted, want, "{label}: {:?}", verified.as_ref().err());
         let positive = match self.result {
+            Some(_) if self.mixed => 11,
             None => 3,
             Some("bool") if self.multi_bool => 9,
             Some("bool") => 5,
@@ -571,7 +573,134 @@ fn multi_bool_cases() -> io::Result<()> {
     io::stdout().write_all(&cases.out)
 }
 
+fn mixed_cases() -> io::Result<()> {
+    let mut cases = Cases {
+        mixed: true,
+        ..Cases::default()
+    };
+    let wide = (0..16)
+        .map(|i| format!("int v{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let alternating = (0..16)
+        .map(|i| {
+            let ty = if i % 2 == 0 { "bool" } else { "int" };
+            format!("{ty} v{i}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut images = Vec::new();
+    for (params, result, expr) in [
+        ("int a, int b", "int", "a+b"),
+        ("bool flag, int i, int j", "int", "if flag { i } else { j }"),
+        ("int a, bool flag, int b", "bool", "flag"),
+        ("int a, bool flag, int b", "int", "b"),
+        ("int i, int j, bool flag", "int", "if flag { i } else { j }"),
+        ("int a, int b", "int", "a - b"),
+        ("int a, int b", "int", "a / b"),
+        ("int a, bool flag", "bool", "flag"),
+        ("bool flag, int a", "int", "a"),
+        (wide.as_str(), "int", "v15"),
+        (alternating.as_str(), "int", "v9"),
+        (alternating.as_str(), "bool", "v14"),
+        ("int a, int b", "bool", "a < b"),
+        ("int a, int b", "bool", "a <= b"),
+        ("int a, int b", "bool", "a > b"),
+        ("int a, int b", "bool", "a >= b"),
+        ("int a, int b", "bool", "a == b"),
+        ("int a, int b", "bool", "a != b"),
+        ("bool a, bool b", "int", "if a { 1 } else { 0 }"),
+    ] {
+        let source = format!(
+            "seiyaku Sample {{ kotoage fn run({params}) authorize(anyone) -> {result} {{ {expr} }} }}"
+        );
+        let image = kotodama_lang::compiler::Compiler::new()
+            .compile_source(&source)
+            .unwrap();
+        cases.result = Some(result);
+        cases.check(&source, &image, "run", true);
+        images.push(image);
+    }
+
+    cases.result = Some("int");
+    controls(&mut cases, &images[0], &images[0], "bool");
+    // Re-sign each malformed (Bool, Int, Int) descriptor independently. Even
+    // equal word counts must preserve all three leaf kinds and their order.
+    let mixed = &images[1];
+    cases.check(
+        "call_order",
+        &rewrite(mixed, |c| {
+            c.callables[0].arguments.nodes.swap(0, 2);
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "parameter_order",
+        &rewrite(mixed, |c| {
+            c.entrypoints[0].params.swap(0, 1);
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "duplicate_name",
+        &rewrite(mixed, |c| {
+            let entry = &mut c.entrypoints[0];
+            entry.params[2].name = "flag".into();
+            entry.argument_schema.as_mut().unwrap().fields[2].name = "flag".into();
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "schema_type",
+        &rewrite(mixed, |c| {
+            let fields = &mut c.entrypoints[0].argument_schema.as_mut().unwrap().fields;
+            fields[2].ty = fields[0].ty.clone();
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "call_type",
+        &rewrite(mixed, |c| {
+            let nodes = &mut c.callables[0].arguments.nodes;
+            nodes[1] = nodes[0].clone();
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "param_type",
+        &rewrite(mixed, |c| {
+            c.entrypoints[0].params[2].type_name = "bool".into();
+        }),
+        "run",
+        false,
+    );
+    cases.check(
+        "call_length",
+        &rewrite(mixed, |c| {
+            c.callables[0].arguments.nodes.pop();
+        }),
+        "run",
+        false,
+    );
+    cases.out.push(0);
+    eprintln!(
+        "{} signed mixed entry decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}
+
 fn main() -> io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--mixed") {
+        return mixed_cases();
+    }
     if std::env::args().nth(1).as_deref() == Some("--int-math") {
         return int_math_cases();
     }

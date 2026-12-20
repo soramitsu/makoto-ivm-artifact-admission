@@ -927,26 +927,29 @@ fn unit_result_callable(image: &[u8], row: &Fields) -> bool {
 }
 
 pub fn boolean_count(image: &[u8], start: usize, end: usize) -> Option<usize> {
-    let mut names = MemberNames { starts: [0usize; 16], ends: [0usize; 16] };
-    let count = public_members(&image, start, end, false, &mut names);
-    count
+    let mut members = empty_members();
+    let count = public_members(&image, start, end, &mut members);
+    if members.integers == 0 { count } else { None }
 }
 pub fn integer_argument(image: &[u8], start: usize, end: usize) -> bool {
-    let mut names = MemberNames { starts: [0usize; 16], ends: [0usize; 16] };
-    let count = public_members(&image, start, end, true, &mut names);
-    count == Some(1)
+    let args = Arguments { start: start, end: end, words: 1 };
+    integer_mask(&image, &args) == Some(1)
 }
-struct MemberNames {
+pub fn integer_mask(image: &[u8], args: &Arguments) -> Option<u32> {
+    let mut members = empty_members();
+    let count = public_members(&image, args.start, args.end, &mut members);
+    if count == Some(args.words) { Some(members.integers) } else { None }
+}
+
+struct Members {
     starts: [usize; 16],
     ends: [usize; 16],
+    integers: u32,
 }
-fn public_members(
-    image: &[u8],
-    start: usize,
-    end: usize,
-    integer: bool,
-    names: &mut MemberNames,
-) -> Option<usize> {
+fn empty_members() -> Members {
+    Members { starts: [0usize; 16], ends: [0usize; 16], integers: 0 }
+}
+fn public_members(image: &[u8], start: usize, end: usize, names: &mut Members) -> Option<usize> {
     if start > end || end > image.len() || end - start > 2048 {
         return None;
     }
@@ -965,11 +968,11 @@ fn public_members(
             return None;
         }
     };
-    if count == 0 || count > 16 || (integer && count != 1) {
+    if count == 0 || count > 16 {
         return None;
     }
-    let leaf = if integer { 0u8 } else { 3u8 };
-    let kind = [18u8, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, leaf, 0, 0, 0];
+    let integer = [18u8, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 0, 0, 0, 0];
+    let boolean = [18u8, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 3, 0, 0, 0];
     let mut field = members.start + 8;
     let mut i = 0usize;
     while i < count as usize
@@ -987,7 +990,9 @@ fn public_members(
                 return None;
             }
         };
-        if !equals(&image, &declared, 1, &kind) {
+        if equals(&image, &declared, 1, &integer) {
+            names.integers = names.integers | (1u32 << (i as u32));
+        } else if !equals(&image, &declared, 1, &boolean) {
             return None;
         }
         let name = match string_span(&image, &declared, 0) {
@@ -1019,28 +1024,39 @@ fn public_members(
     Some(i)
 }
 fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Arguments) -> bool {
-    typed_arguments(&image, &entry, &call, false, &mut out)
-}
-// Bind each name and leaf kind to both descriptor sequences and the CS1 callable.
-fn typed_arguments(
-    image: &[u8],
-    entry: &Fields,
-    call: &Fields,
-    integer: bool,
-    out: &mut Arguments,
-) -> bool {
-    let schema = match present(&image, &entry, 3) {
+    let bound = match typed_arguments(&image, &entry, &call) {
         Some(v) => v,
         None => {
             return false;
         }
     };
-    let mut names = MemberNames { starts: [0usize; 16], ends: [0usize; 16] };
-    let opened = public_members(&image, schema.start, schema.end, integer, &mut names);
+    if bound.integers != 0 {
+        return false;
+    }
+    out.start = bound.args.start;
+    out.end = bound.args.end;
+    out.words = bound.args.words;
+    true
+}
+#[derive(Copy)]
+struct BoundArguments {
+    args: Arguments,
+    integers: u32,
+}
+// Bind each name and leaf kind to both descriptor sequences and the CS1 callable.
+fn typed_arguments(image: &[u8], entry: &Fields, call: &Fields) -> Option<BoundArguments> {
+    let schema = match present(&image, &entry, 3) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut names = empty_members();
+    let opened = public_members(&image, schema.start, schema.end, &mut names);
     let count = match opened {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let params = entry.start[2];
@@ -1052,52 +1068,53 @@ fn typed_arguments(
         || end - c != 12 + 2 * count
         || !same(&image, c, c + 4, &magic, 0, 4)
         || byteorder::read_uint(&image, c + 4, end, 8, Endian::Little) != Some(count as u64) {
-        return false;
+        return None;
     }
     let boolean = [4u8, 98, 111, 111, 108];
     let int_name = [3u8, 105, 110, 116];
-    let leaf = if integer { 0u8 } else { 3u8 };
     let mut param = params + 8;
     let mut i = 0usize;
     while i < count
         decreases count - i
     {
+        let integer = (names.integers & (1u32 << (i as u32))) != 0;
+        let leaf = if integer { 0u8 } else { 3u8 };
         if image[c + 12 + 2 * i] != 5 || image[c + 13 + 2 * i] != leaf {
-            return false;
+            return None;
         }
         let src = match payload::read_field(&image, param, pend, Layout::Compact) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
         let source = match fields(&image, src.start, src.end, 2) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
         let name = match string_span(&image, &source, 0) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
         if (integer && !equals(&image, &source, 1, &int_name))
             || (!integer && !equals(&image, &source, 1, &boolean))
             || !same(&image, name.start, name.end, &image, names.starts[i], names.ends[i]) {
-            return false;
+            return None;
         }
         param = src.end;
         i += 1;
     }
     if param != pend {
-        return false;
+        return None;
     }
-    out.start = schema.start;
-    out.end = schema.end;
-    out.words = count;
-    true
+    Some(BoundArguments {
+        args: Arguments { start: schema.start, end: schema.end, words: count },
+        integers: names.integers,
+    })
 }
 
 fn selected(
@@ -1433,6 +1450,57 @@ pub fn select_arguments(
         true,
         &mut arguments,
     )
+}
+
+#[test]
+fn public_integer_mask_tracks_schema_order_and_checks_the_complete_shape() {
+    // Body of Rust's signed (int a, bool flag, int b) argument schema.
+    let original = b"S\x03\x00\x00\x00\x00\x00\x00\x00\x17\x02\x01a\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x00\x00\x00\x00\x1a\x05\x04flag\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x03\x00\x00\x00\x17\x02\x01b\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x00\x00\x00\x00";
+    let mut args = Arguments { start: 0, end: original.len(), words: 3 };
+    let mask = integer_mask(&original, &args);
+    let bool_only = boolean_count(&original, 0, original.len());
+    let int_only = integer_argument(&original, 0, original.len());
+    assert mask == Some(5) && bool_only == None && !int_only;
+    args.words = 2;
+    let fewer = integer_mask(&original, &args);
+    args.words = 3;
+    args.end -= 1;
+    let short = integer_mask(&original, &args);
+    args.end += 1;
+    let mut schema = original;
+    schema[80] = 1;
+    let decimal = integer_mask(&schema, &args);
+    schema[80] = 0;
+    schema[63] = 97;
+    let duplicate = integer_mask(&schema, &args);
+    assert fewer == None && short == None && decimal == None && duplicate == None;
+}
+
+#[test]
+fn mixed_descriptor_does_not_widen_the_baseline_boolean_binding() {
+    // Same signed entry, retaining params, optional schema and CS1 body.
+    let bytes = b"\x03\x00\x00\x00\x00\x00\x00\x00\x08\x02\x01a\x04\x03int\x0c\x05\x04flag\x05\x04bool\x08\x02\x01b\x04\x03int\x01TS\x03\x00\x00\x00\x00\x00\x00\x00\x17\x02\x01a\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x00\x00\x00\x00\x1a\x05\x04flag\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x03\x00\x00\x00\x17\x02\x01b\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x00\x00\x00\x00CS1\x00\x03\x00\x00\x00\x00\x00\x00\x00\x05\x00\x05\x03\x05\x00";
+    let mut entry = Fields { start: [0usize; 14], end: [0usize; 14] };
+    let mut call = Fields { start: [0usize; 14], end: [0usize; 14] };
+    entry.start[2] = 0;
+    entry.end[2] = 39;
+    entry.start[3] = 39;
+    entry.end[3] = 125;
+    call.start[2] = 125;
+    call.end[2] = bytes.len();
+    let mut out = Arguments { start: 10, end: 20, words: 1 };
+    let baseline = bool_arguments(&bytes, &entry, &call, &mut out);
+    assert !baseline && out.start == 10 && out.end == 20 && out.words == 1;
+    let opened = typed_arguments(&bytes, &entry, &call);
+    match opened {
+        Some(bound) => {
+            assert bound.integers == 5 && bound.args.words == 3;
+            assert bound.args.start == 41 && bound.args.end == 125;
+        }
+        None => {
+            assert false;
+        }
+    }
 }
 
 #[test]
@@ -2000,29 +2068,22 @@ fn public_arguments(
     entry: &Fields,
     call: &Fields,
     kind: PublicKind,
-) -> Option<Arguments> {
+) -> Option<BoundArguments> {
     let empty = [0u8; 8];
     let none = [0u8];
     let empty_call = [67u8, 83, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let mut args = Arguments { start: 0, end: 0, words: 0 };
     if equals(&image, &entry, 2, &empty) {
         if kind == PublicKind::Int
             || !equals(&image, &entry, 3, &none)
             || !equals(&image, &call, 2, &empty_call) {
             return None;
         }
-    } else {
-        if kind == PublicKind::Unit {
-            return None;
-        }
-        let ok = typed_arguments(&image, &entry, &call, kind == PublicKind::Int, &mut args);
-        // public_members has checked every schema leaf, bounded the Boolean
-        // table to sixteen words and required exactly one word for Int.
-        if !ok {
-            return None;
-        }
+        return Some(BoundArguments { args: Arguments { start: 0, end: 0, words: 0 }, integers: 0 });
     }
-    Some(args)
+    if kind == PublicKind::Unit {
+        return None;
+    }
+    typed_arguments(&image, &entry, &call)
 }
 
 fn public_entry(
@@ -2067,7 +2128,7 @@ fn public_entry(
     if !public_shape(&image, &entry, &call, kind != PublicKind::Unit) {
         return None;
     }
-    let args = match public_arguments(&image, &entry, &call, kind) {
+    let bound = match public_arguments(&image, &entry, &call, kind) {
         Some(v) => v,
         None => {
             return None;
@@ -2116,7 +2177,8 @@ fn public_entry(
         return None;
     }
     Some(PublicInterface {
-        arguments: args,
+        arguments: bound.args,
+        integer_mask: bound.integers,
         bool_result: kind == PublicKind::Bool,
         int_result: kind == PublicKind::Int,
         after_interface: after,

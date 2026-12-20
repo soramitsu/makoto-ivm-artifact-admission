@@ -77,11 +77,13 @@ pub fn unit(
     selector_size: usize,
 ) -> Option<Program>;
 
-/// Also admit ordinary Kotoage and View entries with up to sixteen Bool
-/// arguments returning Bool, or one Int argument returning Int. The original
-/// schema, callable table and signed interface must agree. Only the single
-/// Int shape admits SCALL. The allowlist is guest INPUT_PUBLISH_TLV (0xe0)
-/// and checked INT_NEG, ADD, SUB, MUL, DIV and REM (0x10104 through 0x10109).
+/// Also admit ordinary Kotoage and View entries with one to sixteen Bool
+/// or Int arguments returning Bool or Int. A Bool result can have zero
+/// arguments. The original schema, callable table and signed interface must
+/// agree. A program with any Int input or an Int result admits SCALL for
+/// guest INPUT_PUBLISH_TLV (0xe0), checked INT_NEG, ADD, SUB, MUL, DIV, REM
+/// (0x10104 through 0x10109) and the six Int comparisons EQ, NE, LT, LE, GT
+/// and GE (0x1010a through 0x1010f).
 /// The a1fce15b31 compiler publishes the operand before negation, loads
 /// literal Int pointers with LDLIT, and chains arithmetic through r10.
 /// Check unreachable words as well. A SCALL must have a valid successor.

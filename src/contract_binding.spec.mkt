@@ -168,6 +168,14 @@ pub fn boolean_count(image: &[u8], start: usize, end: usize) -> Option<usize>;
 /// the signed argument record separately before materializing the table.
 pub fn integer_argument(image: &[u8], start: usize, end: usize) -> bool;
 
+/// Inspect an original compact public schema of one to sixteen distinct
+/// Bool or Int fields. Require args.words to match the exact field count.
+/// Bit i is one for an Int pointer and zero for an inline Bool word in
+/// declaration order. Unused high bits are zero. Empty schemas, other
+/// leaves and malformed bodies yield None. The type of the result never
+/// determines how an argument is decoded.
+pub fn integer_mask(image: &[u8], args: &Arguments) -> Option<u32>;
+
 /// Original C10 CNTR end and the single selected callable's relative PC and
 /// frame size. This is the signed interface stage only. c10_admission::unit
 /// joins it to literal and whole-program verification before execution.
@@ -206,14 +214,20 @@ pub struct PublicInterface {
     pub relative_pc: usize,
     pub frame_bytes: usize,
     pub arguments: Arguments,
+    /// As in integer_mask, or zero when this entry takes no arguments.
+    pub integer_mask: u32,
     pub bool_result: bool,
     pub int_result: bool,
 }
 
-/// Extend unit_interface to ordinary Kotoage and View entries returning
-/// Bool with zero through sixteen Bool arguments or Int with one required
-/// Int argument. Each Boolean parameter contributes one public word in
-/// declaration order. Names must be distinct and at most 64 bytes. This
+/// Extend unit_interface to ordinary Kotoage and View entries with one to
+/// sixteen Bool or Int arguments returning Bool or Int. A Bool result also
+/// allows zero arguments. Each parameter contributes one public word in
+/// declaration order. As in Rust a1fce15b31 ivm_artifact_admission::policy,
+/// the parameter spelling, matching argument schema field and CS1 argument
+/// node must all agree at the same position. The return schema is independent.
+/// The compact callable has one Leaf(5) per field with Bool(3) or Int(0).
+/// Names must be distinct and at most 64 bytes. This
 /// local bound is stricter than Rust's MAX_ENTRYPOINT_ARGUMENT_WORDS.
 /// Rust passes each signed 512-bit integer value through a typed pointer.
 /// Validate parameter names in the value namespace. In particular Rust's

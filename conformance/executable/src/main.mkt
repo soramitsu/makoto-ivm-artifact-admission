@@ -184,27 +184,51 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
         return false;
     }
     match loaded {
-        None => cmd == 4 || cmd == 6 || cmd == 8 || cmd == 10,
+        None => cmd == 4 || cmd == 6 || cmd == 8 || cmd == 10 || cmd == 12,
         Some(v) => {
-            if cmd != 3 && cmd != 5 && cmd != 7 && cmd != 9 {
+            if cmd != 3 && cmd != 5 && cmd != 7 && cmd != 9 && cmd != 11 {
                 return false;
             }
             let first = size();
             let entry = size();
             let frame = size();
             let mut arguments: usize = 0;
-            let boolean = cmd == 5 || cmd == 9;
-            if boolean || cmd == 7 {
+            let mut kind = 0u8;
+            if cmd != 3 {
                 arguments = size();
-                let kind = byte();
-                if (boolean && kind != 1)
+                kind = byte();
+                if ((cmd == 5 || cmd == 9) && kind != 1)
                     || (cmd == 7 && kind != 2)
+                    || (cmd == 11 && kind != 1 && kind != 2)
                     || (cmd == 5 && arguments > 1)
-                    || (cmd == 9 && (arguments < 2 || arguments > 16)) {
+                    || ((cmd == 9 || cmd == 11) && (arguments < 2 || arguments > 16)) {
                     return false;
                 }
             }
-            if cmd == 7 {
+            if cmd == 11 {
+                let args = contract_binding::Arguments {
+                    start: v.schema_start,
+                    end: v.schema_end,
+                    words: arguments,
+                };
+                let mask = match contract_binding::integer_mask(&image, &args) {
+                    Some(m) => m,
+                    None => {
+                        return false;
+                    }
+                };
+                let booleans = contract_binding::boolean_count(
+                    &image,
+                    v.schema_start,
+                    v.schema_end,
+                );
+                if v.schema_end > v.directory
+                    || contract_binding::integer_argument(&image, v.schema_start, v.schema_end)
+                    || (mask == 0 && (kind != 2 || booleans != Some(arguments)))
+                    || (mask != 0 && booleans != None) {
+                    return false;
+                }
+            } else if cmd == 7 {
                 if arguments != 1
                     || v.schema_end > v.directory
                     || !contract_binding::integer_argument(&image, v.schema_start, v.schema_end)
@@ -221,8 +245,8 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
                     != Some(arguments) {
                 return false;
             }
-            v.bool_result == boolean
-                && v.int_result == (cmd == 7)
+            v.bool_result == (kind == 1)
+                && v.int_result == (kind == 2)
                 && v.argument_words == arguments
                 && v.first == first
                 && v.entry_pc == entry
