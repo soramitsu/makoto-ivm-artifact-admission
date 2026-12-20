@@ -20,6 +20,8 @@ STREAMS = (
      "9494551a7f65b77ec2c0d7a81d07fc160bbe8ca22d943de1490e9ef0f6b60410"),
     ("int", "unit.rs", CRATES + SIGNING, "26 signed Int",
      "775258f822f5fc710a0711ea78e51db84eac5123d5fff9fe14bc5e87d8d2c978"),
+    ("int-math", "unit.rs", CRATES + SIGNING, "35 signed Int arithmetic",
+     "4bc0ca6bc8fa8c3a3be81b7a9dfbbf1c1fb72b73ff7a0cceddbad8f9107f1bb9"),
     ("unit", "unit.rs", CRATES + SIGNING, "68 signed Unit",
      "42dd9a94c1116f9af8067f010831723226be8128387e05e5dc8327bb45261fba"),
 )
@@ -34,7 +36,7 @@ def generate(args, source, crates, name, work):
             path = getattr(args, f"{crate}_rlib").resolve(strict=True)
             build.extend(["-L", f"dependency={path.parent}", "--extern", f"{crate}={path}"])
         subprocess.run([*build, HERE / source, "-o", oracle], check=True)
-    return subprocess.check_output([oracle, "--" + name] if name in ("bool", "multi-bool", "int") else [oracle])
+    return subprocess.check_output([oracle] if name in ("executables", "unit") else [oracle, "--" + name])
 
 
 def main():

@@ -240,7 +240,7 @@ fn lands(bits: u32, width: u32, index: usize, words: usize) -> bool {
     }
 }
 
-fn protected_words(image: &[u8], start: usize, used: usize) -> bool {
+fn protected_words(image: &[u8], start: usize, used: usize, integer: bool) -> bool {
     if start >= used || used > image.len() || (used - start) % 4 != 0 {
         return false;
     }
@@ -254,8 +254,12 @@ fn protected_words(image: &[u8], start: usize, used: usize) -> bool {
         let args = (image[pc] as u32)
             | ((image[pc + 1] as u32) << 8)
             | ((image[pc + 2] as u32) << 16);
-        // No syscall or second callable can enter this no-effect profile.
-        if op == 0x60 || op == 0x4b || !instruction(Profile::C10AbiV1, op, args) {
+        // The compiler publishes the operand TLV before checked Int negation.
+        // Keep the allowlist independent of the broader standalone ABI.
+        if op == 0x60 && (!integer || (args != 0xe0 && (args < 0x10104 || args > 0x10109))) {
+            return false;
+        }
+        if op == 0x4b || !instruction(Profile::C10AbiV1, op, args) {
             return false;
         }
         if op == 0x48 {
@@ -352,7 +356,7 @@ pub fn public_call(
     );
     if status != LiteralStatus::Checked
         || call.relative_pc >= used - section.code_start
-        || !protected_words(&image, section.code_start, used) {
+        || !protected_words(&image, section.code_start, used, call.int_result) {
         return None;
     }
     let first = section.code_start - 48;
@@ -378,15 +382,40 @@ pub fn public_call(
 #[test]
 fn single_callable_checks_even_unreachable_words() {
     let mut code = [0u8, 0, 0, 0x49, 0xff, 0x3f, 0, 0x40, 0, 0x40, 0, 0x48];
-    let ok = protected_words(&code, 0, 12);
-    let missing = protected_words(&code, 0, 8);
+    let ok = protected_words(&code, 0, 12, false);
+    let missing = protected_words(&code, 0, 8, false);
     code[4] = 0xfe;
-    let prior = protected_words(&code, 0, 12);
+    let prior = protected_words(&code, 0, 12, false);
     code[4] = 0xff;
     code[9] = 0x80;
-    let indirect = protected_words(&code, 0, 12);
+    let indirect = protected_words(&code, 0, 12, false);
     code[9] = 0x40;
     code[7] = 0x4b;
-    let linked = protected_words(&code, 0, 12);
+    let linked = protected_words(&code, 0, 12, false);
     assert ok && !missing && !prior && !indirect && !linked;
+}
+
+#[test]
+fn signed_integer_calls_exclude_other_abi_operations_even_after_halt() {
+    let mut code = [0u8, 0, 0, 0x49, 0xe0, 0, 0, 0x60, 0, 0x40, 0, 0x48];
+    let publish = protected_words(&code, 0, 12, true);
+    let other_publish = protected_words(&code, 0, 12, false);
+    code[4] = 0x50;
+    let state = protected_words(&code, 0, 12, true);
+    code[4] = 0xf0;
+    let allocate = protected_words(&code, 0, 12, true);
+    code[4] = 3;
+    code[5] = 1;
+    code[6] = 1;
+    let narrowing = protected_words(&code, 0, 12, true);
+    code[4] = 4;
+    let negate = protected_words(&code, 0, 12, true);
+    let other_negate = protected_words(&code, 0, 12, false);
+    let no_successor = protected_words(&code, 0, 8, true);
+    code[4] = 9;
+    let remainder = protected_words(&code, 0, 12, true);
+    code[4] = 10;
+    let compare = protected_words(&code, 0, 12, true);
+    assert publish && negate && remainder && !no_successor;
+    assert !other_publish && !other_negate && !state && !allocate && !narrowing && !compare;
 }

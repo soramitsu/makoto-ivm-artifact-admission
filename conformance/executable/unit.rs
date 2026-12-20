@@ -310,12 +310,78 @@ fn controls(cases: &mut Cases, identity: &[u8], result_image: &[u8], other_type:
 }
 
 fn integer(kind: &str, name: &str) -> Vec<u8> {
+    int_expression(kind, name, name)
+}
+
+fn int_expression(kind: &str, name: &str, expr: &str) -> Vec<u8> {
     let source = format!(
-        "seiyaku Sample {{ {kind} fn run(int {name}) authorize(anyone) -> int {{ {name} }} }}"
+        "seiyaku Sample {{ {kind} fn run(int {name}) authorize(anyone) -> int {{ {expr} }} }}"
     );
     kotodama_lang::compiler::Compiler::new()
         .compile_source(&source)
         .unwrap()
+}
+
+fn int_math_cases() -> io::Result<()> {
+    let mut cases = Cases {
+        result: Some("int"),
+        ..Cases::default()
+    };
+    let expressions = [
+        "value + value",
+        "value - 1",
+        "value * value",
+        "-value",
+        "value / value",
+        "value % value",
+        "value - value",
+        "1 / value",
+        "value + 1",
+        "value * 2 + 1",
+    ];
+    let images = expressions.map(|expr| int_expression("kotoage", "value", expr));
+    for (expr, image) in expressions.iter().zip(&images) {
+        cases.check(expr, image, "run", true);
+    }
+    cases.check(
+        "renamed_view",
+        &int_expression("view", "amount", "amount + amount"),
+        "run",
+        true,
+    );
+
+    // Preserve the same arithmetic program and separately re-sign every
+    // altered image. Invalid code can never rely on a stale signature.
+    let sub = &images[1];
+    let parsed = ProgramMetadata::parse_for_profile(sub, ABI).unwrap();
+    let code = parsed.code_offset;
+    for (label, index, expected, replacement) in [
+        ("unknown_syscall", 10, 0x6001_0106u32, 0x60ff_ffffu32),
+        ("unreachable_unknown", 0, 0x4900_0000, 0x60ff_ffff),
+        ("missing_literal", 6, 0x3458_0000, 0x3458_ffff),
+        ("scalar_as_pointer", 6, 0x3458_0000, 0x3458_0001),
+        ("invalid_return", 16, 0x4800_4000, 0x4800_8000),
+        ("scall_fallthrough", 16, 0x4800_4000, 0x6001_0106),
+    ] {
+        let mut changed = sub.clone();
+        let at = code + index * 4;
+        assert_eq!(changed[at..at + 4], expected.to_le_bytes());
+        changed[at..at + 4].copy_from_slice(&replacement.to_le_bytes());
+        cases.check(label, &changed, "run", false);
+    }
+    let mut literal = sub.clone();
+    let section = parsed.literal_section.unwrap();
+    literal[section.data_end - 9] ^= 1;
+    cases.check("wrong_literal_digest", &literal, "run", false);
+    controls(&mut cases, &images[0], sub, "bool");
+    cases.out.push(0);
+    eprintln!(
+        "{} signed Int arithmetic decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
 }
 
 fn int_cases() -> io::Result<()> {
@@ -506,6 +572,9 @@ fn multi_bool_cases() -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--int-math") {
+        return int_math_cases();
+    }
     if std::env::args().nth(1).as_deref() == Some("--multi-bool") {
         return multi_bool_cases();
     }

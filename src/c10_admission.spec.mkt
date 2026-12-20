@@ -78,8 +78,15 @@ pub fn unit(
 ) -> Option<Program>;
 
 /// Also admit ordinary Kotoage and View entries with up to sixteen Bool
-/// arguments returning Bool, or one Int argument returning Int. The original schema,
-/// callable table and signed interface must agree. Runtime checks the argument
+/// arguments returning Bool, or one Int argument returning Int. The original
+/// schema, callable table and signed interface must agree. Only the single
+/// Int shape admits SCALL. The allowlist is guest INPUT_PUBLISH_TLV (0xe0)
+/// and checked INT_NEG, ADD, SUB, MUL, DIV and REM (0x10104 through 0x10109).
+/// The a1fce15b31 compiler publishes the operand before negation, loads
+/// literal Int pointers with LDLIT, and chains arithmetic through r10.
+/// Check unreachable words as well. A SCALL must have a valid successor.
+/// Unlisted calls are outside this subset even if Rust accepts the artifact.
+/// Runtime meters each call, validates public operands, checks the argument
 /// record and enforces canonical Bool (0 or 1), Unit (0) or an authenticated
 /// Int pointer. A bad value produced by valid code is an execution fault.
 pub fn public_call(

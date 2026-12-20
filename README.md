@@ -52,6 +52,10 @@ The separate 45-case multi-argument corpus includes all arities from two to sixt
 
 The 26 signed Int comparisons include three compiler-generated identities, three independently signed programs whose invalid results require runtime checks, and twenty refusals. The first binding compiles `seiyaku Sample { kotoage fn run(int value) authorize(anyone) -> int { value } }`. The other compiler outputs cover a View and the parameter `amount`. The runtime controls return a null pointer, point at the argument table or omit the result write.
 
+Only this single-Int profile admits `SCALL`. It allows `INPUT_PUBLISH_TLV` (`0xe0`) and checked Int negation, addition, subtraction, multiplication, division and remainder (`0x10104` through `0x10109`). The pinned compiler publishes a guest operand before negation and loads literal pointers with `LDLIT`. All other syscalls, including state access, are outside the subset even if Rust can prepare the image. Unit and Boolean entries still reject all syscalls. Gas, arithmetic faults and the returned pointer require execution-time checks.
+
+The separate 35-case arithmetic corpus starts with `seiyaku Sample { kotoage fn run(int value) authorize(anyone) -> int { value + value } }`. Eleven compiler outputs cover all six operations, including chained arithmetic, constants in either operand and a View with a renamed parameter. The 24 refusals cover unknown syscalls, invalid literal references and digest, return and fallthrough checks, typed interface mismatches and authorization evidence.
+
 To regenerate the standalone, Unit, Boolean and Int comparisons, use the following command with libraries from the pinned revision.
 
 ```sh
