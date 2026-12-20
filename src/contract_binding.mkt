@@ -527,6 +527,38 @@ fn state_projection(
     hints_supported(&image, &entry, 7)
 }
 
+// Rust rejects a string if trim().is_empty(). read_string has already
+// validated the UTF-8. Only Unicode White_Space can be skipped here.
+// Classify the original spelling, including any leading whitespace.
+fn blank_hint(data: &[u8], start: usize, end: usize) -> bool {
+    let mut i = start;
+    while i < end
+        decreases end - i
+    {
+        let a = data[i];
+        if a == 32 || (a >= 9 && a <= 13) {
+            i += 1;
+        } else if a == 194 && end - i >= 2 && (data[i + 1] == 133 || data[i + 1] == 160) {
+            i += 2;
+        } else if end - i >= 3 {
+            let b = data[i + 1];
+            let c = data[i + 2];
+            if !((a == 225 && b == 154 && c == 128)
+                || (a == 226
+                    && b == 128
+                    && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175))
+                || (a == 226 && b == 129 && c == 159)
+                || (a == 227 && b == 128 && c == 128)) {
+                return false;
+            }
+            i += 3;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 // One entry access hint: 0 not a canonical compact string, 1 the wildcard,
 // 2 a key starting with state:, 3 any other (ledger) key.
 fn hint_class(image: &[u8], hints: &Fields, i: usize) -> u8 {
@@ -536,7 +568,7 @@ fn hint_class(image: &[u8], hints: &Fields, i: usize) -> u8 {
             return 0;
         }
     };
-    if text.end != hints.end[i] {
+    if text.end != hints.end[i] || blank_hint(&image, text.start, text.end) {
         return 0;
     }
     let prefix = b"state:";
@@ -550,8 +582,8 @@ fn hint_class(image: &[u8], hints: &Fields, i: usize) -> u8 {
     3
 }
 
-// Every hint of one list is the wildcard or a state: key. Ledger keys are a
-// local refusal: this profile does not execute ledger reads or writes.
+// Preserve the historical subset. The current entry can additionally
+// declare ledger keys in either list. They never grant State access.
 fn hints_supported(image: &[u8], entry: &Fields, field: usize) -> Binding {
     let n = match listed_count(&image, &entry, field) {
         Some(v) => v,
@@ -573,7 +605,7 @@ fn hints_supported(image: &[u8], entry: &Fields, field: usize) -> Binding {
         if class == 0 {
             return Binding::BadImage;
         }
-        if class == 3 {
+        if class == 3 && interface_start(&image) != 96 {
             return Binding::Unsupported;
         }
         i += 1;
@@ -581,7 +613,7 @@ fn hints_supported(image: &[u8], entry: &Fields, field: usize) -> Binding {
     Binding::Accepted
 }
 
-// Whether a list holds the wildcard (want 1) or a state: key (want 2).
+// Match a wildcard (1), a State hint (2) or a ledger hint (3).
 fn lists(image: &[u8], entry: &Fields, field: usize, want: u8) -> bool {
     let n = match listed_count(&image, &entry, field) {
         Some(v) => v,
@@ -605,6 +637,13 @@ fn lists(image: &[u8], entry: &Fields, field: usize, want: u8) -> bool {
         i += 1;
     }
     false
+}
+
+fn ledger_read_claim(image: &[u8], entry: &Fields) -> bool {
+    lists(&image, &entry, 7, 1)
+        || lists(&image, &entry, 8, 1)
+        || lists(&image, &entry, 7, 3)
+        || lists(&image, &entry, 8, 3)
 }
 
 // Rust's complete-hint coverage (ivm_artifact_admission policy,
@@ -2126,9 +2165,13 @@ fn public_access(
             && equals(&image, &entry, 8, &empty)
             && (equals(&image, &entry, 9, &none) || equals(&image, &entry, 9, &complete));
     }
+    let access = hint_access(&image, &entry);
+    if access == BoolAccess::Unavailable
+        || (state == PublicState::Writer && access != BoolAccess::Write) {
+        return false;
+    }
     if state == PublicState::Writer && listed_count(&image, &cntr, 10) != Some(1) {
-        return !equals(&image, &entry, 8, &empty)
-            && equals(&image, &entry, 9, &complete)
+        return equals(&image, &entry, 9, &complete)
             && states_projection(&image, &cntr, &entry, &manifest, &signed, Profile::C10AbiV1)
                 == Binding::Accepted;
     }
@@ -2138,9 +2181,6 @@ fn public_access(
             return false;
         }
     };
-    // state_projection checks every hint is a state key or wildcard.
-    // A write claim covers reads, while reads cannot authorize a write.
-    let write = !equals(&image, &entry, 8, &empty);
     let supported = if single_node(&image, &slot) {
         let tag = image[slot.start[1] + 8];
         tag == 3 || (state == PublicState::Writer && record_type(tag))
@@ -2152,7 +2192,6 @@ fn public_access(
     };
     supported
         && equals(&image, &entry, 9, &complete)
-        && (write || (state == PublicState::Reader && !equals(&image, &entry, 7, &empty)))
         && state_projection(&image, &cntr, &entry, &manifest, &signed, Profile::C10AbiV1)
             == Binding::Accepted
 }
@@ -2287,7 +2326,7 @@ fn public_entry(
         return None;
     }
     Some(PublicInterface {
-        global_read: lists(&image, &entry, 7, 1) || lists(&image, &entry, 8, 1),
+        ledger_read: ledger_read_claim(&image, &entry),
         arguments: bound.args,
         integer_mask: bound.integers,
         bool_result: kind == PublicKind::Bool,
@@ -2486,18 +2525,72 @@ pub fn unit_interface(
 }
 
 #[test]
-fn balance_read_needs_a_global_hint_even_when_state_is_writable() {
+fn wildcard_in_either_list_covers_ledger_reads_independently_of_state() {
     let hints = b"\x01\x00\x00\x00\x00\x00\x00\x00\x08\x07state:x\x02\x00\x00\x00\x00\x00\x00\x00\x02\x01*\x08\x07state:x";
     let mut entry = Fields { start: [0usize; 16], end: [0usize; 16] };
     entry.end[7] = 17;
     entry.end[8] = 17;
     let state = hint_access(&hints, &entry);
-    let named = lists(&hints, &entry, 7, 1) || lists(&hints, &entry, 8, 1);
+    let named = ledger_read_claim(&hints, &entry);
     entry.start[7] = 17;
     entry.end[7] = 37;
-    let read = lists(&hints, &entry, 7, 1);
+    let read = ledger_read_claim(&hints, &entry);
+    entry.start[7] = 0;
+    entry.end[7] = 17;
     entry.start[8] = 17;
     entry.end[8] = 37;
-    let write = lists(&hints, &entry, 8, 1);
+    let write = ledger_read_claim(&hints, &entry);
     assert state == BoolAccess::Write && !named && read && write;
+}
+
+#[test]
+fn named_ledger_hints_cannot_replace_state_hints() {
+    let mut image = [0u8; 96];
+    image[48] = 67;
+    image[49] = 78;
+    image[50] = 84;
+    image[51] = 82;
+    let hints = b"\x01\x00\x00\x00\x00\x00\x00\x00\x08\x07state:x\x01\x00\x00\x00\x00\x00\x00\x00\x08\x07asset:x";
+    let mut i = 0usize;
+    while i < hints.len()
+        decreases hints.len() - i
+    {
+        image[i] = hints[i];
+        i += 1;
+    }
+    let mut entry = Fields { start: [0usize; 16], end: [0usize; 16] };
+    entry.start[7] = 17;
+    entry.end[7] = 34;
+    entry.end[8] = 17;
+    let ledger = ledger_read_claim(&image, &entry);
+    let state = hint_access(&image, &entry);
+    entry.start[8] = 17;
+    entry.end[8] = 34;
+    let only_ledger = hint_access(&image, &entry);
+    entry.start[7] = 0;
+    entry.end[7] = 17;
+    let read = hint_access(&image, &entry);
+    let mixed = ledger_read_claim(&image, &entry);
+    image[48] = 0;
+    let historic = hints_supported(&image, &entry, 8);
+    assert ledger
+        && mixed
+        && state == BoolAccess::Write
+        && only_ledger == BoolAccess::Unavailable
+        && read == BoolAccess::Read
+        && historic == Binding::Unsupported;
+}
+
+#[test]
+fn reject_empty_and_unicode_whitespace_without_trimming_ledger_keys() {
+    let blanks = b" \x09\x0a\x0b\x0c\x0d\xc2\x85\xc2\xa0\xe1\x9a\x80\xe2\x80\x80\xe2\x80\x8a\xe2\x80\xa8\xe2\x80\xa9\xe2\x80\xaf\xe2\x81\x9f\xe3\x80\x80";
+    let empty = blank_hint(&blanks, 0, 0);
+    let whitespace = blank_hint(&blanks, 0, blanks.len());
+    let zwsp = b"\xe2\x80\x8b";
+    let visible = blank_hint(&zwsp, 0, 3);
+    let text = b"\x08 state:x";
+    let mut hints = Fields { start: [0usize; 16], end: [0usize; 16] };
+    hints.end[0] = text.len();
+    let ledger = hint_class(&text, &hints, 0);
+    assert empty && whitespace && !visible && ledger == 3;
 }

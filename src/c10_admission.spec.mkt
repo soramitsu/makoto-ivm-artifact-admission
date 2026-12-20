@@ -150,8 +150,9 @@ pub fn identity_service(number: u32) -> bool;
 /// SYSVAR_CONTRACT_ADDRESS (0x10024), SYSVAR_ENTRYPOINT (0x10025)
 /// and SYSVAR_CONTRACT_SUBJECT (0x10027). GET_ACCOUNT_BALANCE (0xf9)
 /// requires a ledger read claim under Rust entrypoint_claim_covers_access.
-/// In this complete-hint subset, require a wildcard in either the read
-/// or write list. Concrete ledger hints remain outside the profile.
+/// A wildcard or any nonblank key without the "state:" prefix in either
+/// list covers the read. This claim cannot supply the actual holding.
+/// A named ledger key alone gives no State write access.
 /// Enforce this conservative check on every word, including
 /// unreachable calls. A contract using these clock or identity services requires
 /// an authenticated current frame. The signed typed guests at 07ff34887b

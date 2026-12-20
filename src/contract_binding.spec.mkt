@@ -77,20 +77,15 @@ pub enum BoolAccess {
     Write,
 }
 
-/// Entry hints, settled against Rust's artifact verifier
-/// (ivm_artifact_admission policy: validate_access_keys and
-/// entrypoint_claim_covers_access, applied because the entry marks its hints
-/// complete). Rust admits any non-blank key and, for a reachable State call,
-/// requires coverage: a read is covered by the wildcard in either list or any
-/// key starting with state: in either list; a write by the wildcard or a
-/// state: key in the write list. The text after state: is not compared with
-/// the declarations (state:delta, state:beta/x and a single-slot hint naming
-/// another state all cover), the read list may be empty, and CoreHost does
-/// not consult hints while it runs. Makoto computes the same entry-wide
-/// access: Write if the write list holds the wildcard or a state: key, else
-/// Read if the read list does, else Unavailable. A key that is neither the
-/// wildcard nor a state: key (a ledger hint) is a local Unsupported refusal,
-/// since this profile does not execute ledger reads or writes.
+/// The complete C10 hints follow Rust a1fce15b31 and ca0cf479d4
+/// validate_access_keys and entrypoint_claim_covers_access. Reject empty
+/// and all-whitespace strings. Classify the original spelling. A wildcard
+/// or a key starting with "state:" in the write list gives State write
+/// access. Either list can cover State reads. State suffixes need not
+/// match declarations. Any other key is a ledger hint, which covers
+/// ledger reads in either list but grants no State access. A wildcard
+/// in either list also covers ledger reads. Historical scalar execution
+/// retains its local refusal for named ledger hints.
 /// Inspect the selected scalar declaration only after signature and entry projection checks.
 /// The runtime must still check every logical key, its contract scope and the
 /// ledger namespace policy.
@@ -140,12 +135,12 @@ pub struct Declared {
     pub key: u8,
 }
 /// General State admission. The signed manifest projects each distinctly
-/// named state in declaration order with its exact spelling. Each hint is
-/// a wildcard or a state: key. Baseline accepts two to eight one-node
+/// named state in declaration order with its exact spelling.
+/// Baseline accepts two to eight one-node
 /// scalars or StateMap<key, value> declarations with scalar types and a
 /// non-Unit key. Current C10 writers may declare up to sixteen scalars or
-/// a single StateMap<bool, V> with a scalar value. Other map types, ledger
-/// hints and counts beyond the local limit remain Unsupported before any
+/// a single StateMap<bool, V> with a scalar value. Other map types and
+/// counts beyond the local limit remain Unsupported before any
 /// opening is considered. A single C10 map returns one declaration for
 /// its two addressable slots. A single scalar returns zero.
 pub fn declared_count(image: &[u8], after_interface: usize) -> usize
@@ -227,9 +222,9 @@ pub fn unit_interface(
 /// zero-argument entry has an empty span and zero words.
 #[derive(Copy)]
 pub struct PublicInterface {
-    /// The authenticated descriptor contains a wildcard among its read
-    /// or write hints. This profile accepts only wildcards and state keys.
-    pub global_read: bool,
+    /// The authenticated descriptor covers ledger reads through either
+    /// a wildcard or a named ledger hint. Execution checks the actual pair.
+    pub ledger_read: bool,
     pub after_interface: usize,
     pub relative_pc: usize,
     pub frame_bytes: usize,
@@ -274,11 +269,10 @@ pub fn public_interface(
 /// state or a single StateMap<bool, V> with a scalar record value.
 /// Bind the original state name and type to the signed projection.
 /// Rust a1fce15b31 validates the name in the value namespace, so "amount" is
-/// legal. Require complete hints, each either "*" or prefixed "state:".
-/// Under entrypoint_claim_covers_access, a key of either class in either
-/// list covers a state read. Its suffix need not match the declaration.
-/// This profile requires at least one such key. Other hints and incomplete
-/// reporting remain unsupported. A write hint does not permit an actual
+/// legal. Require complete hints and State read coverage. A wildcard
+/// or a key prefixed "state:" in either list covers a State read.
+/// Additional ledger hints cannot supply that coverage. A write hint
+/// in a read-only entry does not permit an actual
 /// write. Confirm the instruction policy separately with c10_admission.
 /// The owner authenticates the namespace and checks the actual StatePath
 /// against scalar_name at execution time.

@@ -209,7 +209,8 @@ impl Cases {
                 for state in states {
                     self.bytes(state.name.as_bytes());
                     use ivm::EmbeddedStateType as Ty;
-                    if matches!(self.state, Some(StateProbe::Read)) && matches!(state.ty, Ty::Bool) {
+                    if matches!(self.state, Some(StateProbe::Read)) && matches!(state.ty, Ty::Bool)
+                    {
                         continue;
                     }
                     let value = match &state.ty {
@@ -1046,6 +1047,36 @@ fn writer_cases() -> io::Result<()> {
             entry.write_keys = vec![write.to_owned()];
         });
         cases.check("balance_read_claim", &image, "run", accepted);
+    }
+
+    // a1fce15b31 and ca0cf479d4 both classify any nonblank hint other
+    // than "*" or a "state:" prefix as a ledger key. Classification uses
+    // the original spelling. A ledger write key also covers ledger reads.
+    let claims: &[(&[&str], &[&str], bool)] = &[
+        (&["asset:balance"], &["state:balance"], true),
+        (&[], &["asset:balance", "state:balance"], true),
+        (&["state:other", "account:owner"], &["state:balance"], true),
+        (&["state:other"], &["state:other", "ledger:account"], true),
+        (&[" state:balance"], &["state:balance"], true),
+        (&["\u{8cec}\u{7c3f}"], &["state:balance"], true),
+        (&[], &["asset:balance"], false),
+        (&["*"], &["ledger:account"], false),
+        (&["state:"], &["state:balance"], false),
+        (&[""], &["state:balance"], false),
+        (&[" \t\n"], &["state:balance"], false),
+        (&["\u{a0}\u{2003}\u{3000}"], &["state:balance"], false),
+    ];
+    for &(reads, writes, accepted) in claims {
+        let image = rewrite(balance, |c| {
+            let entry = &mut c.entrypoints[0];
+            entry.read_keys = reads.iter().map(|key| (*key).to_owned()).collect();
+            entry.write_keys = writes.iter().map(|key| (*key).to_owned()).collect();
+        });
+        cases.check("balance_named_claim", &image, "run", accepted);
+        if reads == ["asset:balance"] {
+            cases.check("other_read_key", &image, "run", false);
+            cases.check("other_write_key", &image, "run", false);
+        }
     }
 
     // Typed Boolean writes count the same slot after SET and again after DEL.

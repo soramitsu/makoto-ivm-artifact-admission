@@ -499,7 +499,7 @@ fn checked_call(
             return None;
         }
     };
-    if needs == HostNeeds::Balance && !call.global_read {
+    if needs == HostNeeds::Balance && !call.ledger_read {
         return None;
     }
     let first = section.code_start - 48;
