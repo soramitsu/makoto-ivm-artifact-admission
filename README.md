@@ -34,7 +34,15 @@ Use `c10_admission::unit` with a complete non-ZK C10 ABI V1 image, the original 
 
 This entry path supports one public `authorize(anyone)` Kotoage with no arguments, a Unit result and no state, triggers, effects or host calls. It requires an ASCII identifier subset, a compiler fingerprint with a visible ASCII character, and empty access hints with absent or complete reporting. It supports up to 14 nominal errors with up to 14 distinct ASCII variants each, including the compiler's ListError and NumericError catalogs. Every direct target and every required fallthrough must stay inside the instruction stream. A return must be `JALR r0,r1,0`. A second callable, a linked call, embedded debug metadata, an unsupported typed literal or a final instruction requiring a successor leaves the image outside this subset. `None` covers both invalid and unsupported contracts.
 
-The standalone checker also replays 68 signed decisions from the pinned Kotodama compiler and Rust contract preparation API. The 29 admissions include ordinary compiled entries, direct jumps, frame boundaries and independently signed controls that require execution-time checks. The 39 refusals cover the signer, signature, registered hash, selector, manifest projection, literal binding, frame size, callable root, metadata and instruction rules. To regenerate both streams from one Rust build, run the following command.
+The standalone checker also replays 68 signed decisions from the pinned Kotodama compiler and Rust contract preparation API. The 29 admissions include ordinary compiled entries, direct jumps, frame boundaries and independently signed controls that require execution-time checks. The 39 refusals cover the signer, signature, registered hash, selector, manifest projection, literal binding, frame size, callable root, metadata and instruction rules.
+
+## Signed C10 Boolean entries
+
+`c10_admission::public_call` accepts the same Unit entries and also public Bool-returning Kotoage or View entries with zero parameters or one Bool parameter. The verifier matches the source name and type to the original compact argument schema and both CS1 tables. The same limits on code, state and effects apply. `unit` continues to refuse every Boolean result.
+
+For a parameterized entry, `Program.schema_start` and `Program.schema_end` delimit the original compact schema body inside the immutable image. The execution owner checks the canonical argument record against that schema before entering the selected frame. `Program.argument_words` is one for the supported parameter and zero when absent. `Program.bool_result` selects a single public Boolean result word. The runtime must require exactly 0 or 1, even when the signed image passed preparation.
+
+The 24 signed Boolean comparisons use Kotodama constants, identity functions, a renamed parameter, views and a noncanonical result produced at runtime. Rust admits seven and refuses seventeen, including failures of the parameter name, argument type, schema, result declaration, callable tables, selector and signed projection. To regenerate the standalone, Unit and Boolean comparisons from one Rust build, run the following command.
 
 ```sh
 python3 conformance/executable/compare.py --kamotsu "$KAMOTSU" \

@@ -14,20 +14,22 @@ SIGNING = ("iroha_crypto", "iroha_allocation", "kotodama_lang")
 STREAMS = (
     ("executables", "reference.rs", CRATES, "6,495 standalone loader",
      "f330dd0c78a6aa9991fae71a6937a3d686211ffed90e8d8353bccf20b5bf336c"),
+    ("bool", "unit.rs", CRATES + SIGNING, "24 signed Bool",
+     "93a6bb82b80ed4667b36f94ba8bf996110d4af7cb46d89679e0ff375f9449809"),
     ("unit", "unit.rs", CRATES + SIGNING, "68 signed Unit",
      "42dd9a94c1116f9af8067f010831723226be8128387e05e5dc8327bb45261fba"),
 )
 
 
-def generate(args, source, crates):
+def generate(args, source, crates, name):
     with tempfile.TemporaryDirectory() as tmp:
         oracle = Path(tmp) / "executable-reference"
         build = [args.rustc, "--edition=2024", "-C", "strip=debuginfo"]
-        for name in crates:
-            path = getattr(args, f"{name}_rlib").resolve(strict=True)
-            build.extend(["-L", f"dependency={path.parent}", "--extern", f"{name}={path}"])
+        for crate in crates:
+            path = getattr(args, f"{crate}_rlib").resolve(strict=True)
+            build.extend(["-L", f"dependency={path.parent}", "--extern", f"{crate}={path}"])
         subprocess.run([*build, HERE / source, "-o", oracle], check=True)
-        return subprocess.check_output([oracle])
+        return subprocess.check_output([oracle, "--bool"] if name == "bool" else [oracle])
 
 
 def main():
@@ -49,7 +51,7 @@ def main():
         corpus = HERE / f"{name}-{REFERENCE[:10]}.bin.gz"
         regenerate = set(crates).issubset(libs)
         if regenerate:
-            vectors = generate(args, source, crates)
+            vectors = generate(args, source, crates, name)
             if not args.write_fixture and vectors != gzip.decompress(corpus.read_bytes()):
                 raise ValueError(f"Rust {name} decisions differ from the stored stream")
         else:

@@ -191,3 +191,32 @@ pub fn unit_interface(
     selector: &[u8],
     selector_size: usize,
 ) -> Option<UnitInterface>;
+
+/// Authenticated single-callable C10 interface. The schema span is the original
+/// compact EntrypointArgumentSchemaV1, excluding its optional wrapper. A
+/// zero-argument entry has an empty span and zero words.
+#[derive(Copy)]
+pub struct PublicInterface {
+    pub after_interface: usize,
+    pub relative_pc: usize,
+    pub frame_bytes: usize,
+    pub arguments: Arguments,
+    pub bool_result: bool,
+}
+
+/// Extend unit_interface to ordinary Bool-result Kotoage and View entries
+/// with zero or one public Bool argument. Bind the parameter name and type,
+/// compact argument schema, return spelling, nominal schema and both CS1
+/// callable schemas to the original signed projection. The call owner still
+/// validates the schema-bound argument record and enforces canonical results.
+pub fn public_interface(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<PublicInterface>;

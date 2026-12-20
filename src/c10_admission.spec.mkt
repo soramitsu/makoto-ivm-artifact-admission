@@ -1,12 +1,14 @@
 use program_header::Profile;
 
-/// Coordinates of a standalone C10 executable in the original, immutable image.
+/// Coordinates of an admitted C10 executable in the original, immutable image.
 /// The fixed header is outside the guest address space. The guest's [first, end)
 /// interval contains instruction words. cycles is the ZK trace bound, zero for
 /// an ordinary non-ZK image. directory and data_end are absolute offsets
 /// of the LTLB marker and end of packed data, or the code offset when absent.
 /// entry_pc is the selected guest PC, equal to first in a standalone image.
-/// frame_bytes reserves the selected callable's stack space. The caller keeps
+/// frame_bytes reserves the selected callable's stack space. A nonempty
+/// [schema_start, schema_end) locates the original compact public argument
+/// schema in the image. Absent schemas use zero offsets. The caller keeps
 /// the complete initialized prefix and these coordinates unchanged.
 #[derive(Copy)]
 pub struct Program {
@@ -14,6 +16,10 @@ pub struct Program {
     pub first: usize,
     pub entry_pc: usize,
     pub frame_bytes: usize,
+    pub argument_words: usize,
+    pub schema_start: usize,
+    pub schema_end: usize,
+    pub bool_result: bool,
     pub end: usize,
     pub cycles: u64,
     pub mode: u8,
@@ -59,6 +65,22 @@ pub fn pointer(image: &[u8], program: &Program, address: u64) -> Option<Literal>
 /// outside this single-callable subset. None also covers unsupported shapes.
 /// Runtime must enforce protected returns, frame ownership and result types.
 pub fn unit(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<Program>;
+
+/// As unit, also admit a public Bool-returning Kotoage or View with zero or
+/// one public Bool parameter. The original schema and callable table must
+/// agree. Check the caller's argument record against that schema separately.
+/// Runtime must enforce canonical Bool (0 or 1) or Unit (0) result words.
+pub fn public_call(
     image: &[u8],
     used: usize,
     manifest: &[u8],

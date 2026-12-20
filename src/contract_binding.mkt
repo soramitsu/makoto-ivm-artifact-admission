@@ -1642,7 +1642,7 @@ fn empty_hint_lists_grant_no_state_access() {
 }
 
 // The signature payload projects the error catalog in original order. A
-// no-argument Unit call cannot refer to any of its variants in a type schema.
+// Unit or Bool call cannot refer to any of its variants in a type schema.
 fn error_identity(data: &[u8], value: Span) -> bool {
     if value.end - value.start > 1024 {
         return false;
@@ -1783,7 +1783,7 @@ fn error_catalog(image: &[u8], cntr: &Fields, manifest: &[u8], signed: &Fields) 
     true
 }
 
-fn unit_projection(
+fn public_projection(
     image: &[u8],
     cntr: &Fields,
     manifest: &[u8],
@@ -1851,20 +1851,35 @@ fn unit_projection(
     false
 }
 
-fn public_unit(image: &[u8], entry: &Fields, call: &Fields) -> bool {
+// The nominal return schema carries a framed enum node. The embedded CS1
+// callable records the same type as a compact tag or leaf/tag pair.
+fn public_result(image: &[u8], entry: &Fields, call: &Fields) -> Option<bool> {
+    let unit = [1u8, 3, 2, 40, 41];
+    let unit_schema = [1u8, 14, 13, 1, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0];
+    let unit_call = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6];
+    if equals(&image, &entry, 4, &unit)
+        && equals(&image, &entry, 5, &unit_schema)
+        && equals(&image, &call, 3, &unit_call) {
+        return Some(false);
+    }
+    let boolean = [1u8, 5, 4, 98, 111, 111, 108];
+    let bool_schema = [1u8, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 3, 0, 0, 0];
+    let bool_call = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5, 3];
+    if equals(&image, &entry, 4, &boolean)
+        && equals(&image, &entry, 5, &bool_schema)
+        && equals(&image, &call, 3, &bool_call) {
+        return Some(true);
+    }
+    None
+}
+
+fn public_shape(image: &[u8], entry: &Fields, call: &Fields, boolean: bool) -> bool {
     let empty = [0u8; 8];
     let none = [0u8];
     let ordinal = [0u8; 4];
-    let label = [1u8, 3, 2, 40, 41];
-    let schema = [1u8, 14, 13, 1, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0];
+    let view = [1u8, 0, 0, 0];
     let complete = [1u8, 1, 1];
-    let arguments = [67u8, 83, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let results = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6];
-    equals(&image, &entry, 1, &ordinal)
-        && equals(&image, &entry, 2, &empty)
-        && equals(&image, &entry, 3, &none)
-        && equals(&image, &entry, 4, &label)
-        && equals(&image, &entry, 5, &schema)
+    (equals(&image, &entry, 1, &ordinal) || (boolean && equals(&image, &entry, 1, &view)))
         && equals(&image, &entry, 6, &ordinal)
         && equals(&image, &entry, 7, &empty)
         && equals(&image, &entry, 8, &empty)
@@ -1874,11 +1889,35 @@ fn public_unit(image: &[u8], entry: &Fields, call: &Fields) -> bool {
         && entry.end[12] - entry.start[12] == 8
         && same(&image, entry.start[12], entry.end[12], &image, call.start[0], call.end[0])
         && call.end[1] - call.start[1] == 4
-        && equals(&image, &call, 2, &arguments)
-        && equals(&image, &call, 3, &results)
 }
 
-fn unit_entry(
+fn public_arguments(
+    image: &[u8],
+    entry: &Fields,
+    call: &Fields,
+    boolean: bool,
+) -> Option<Arguments> {
+    let empty = [0u8; 8];
+    let none = [0u8];
+    let empty_call = [67u8, 83, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut args = Arguments { start: 0, end: 0, words: 0 };
+    if equals(&image, &entry, 2, &empty) {
+        if !equals(&image, &entry, 3, &none) || !equals(&image, &call, 2, &empty_call) {
+            return None;
+        }
+    } else {
+        if !boolean {
+            return None;
+        }
+        let ok = bool_arguments(&image, &entry, &call, &mut args);
+        if !ok || args.words != 1 {
+            return None;
+        }
+    }
+    Some(args)
+}
+
+fn public_entry(
     image: &[u8],
     cntr: &Fields,
     manifest: &[u8],
@@ -1886,7 +1925,7 @@ fn unit_entry(
     selector: &[u8],
     selector_size: usize,
     after: usize,
-) -> Option<UnitInterface> {
+) -> Option<PublicInterface> {
     let ep = match single(&image, &cntr, 8) {
         Some(v) => v,
         None => {
@@ -1911,9 +1950,21 @@ fn unit_entry(
             return None;
         }
     };
-    if !public_unit(&image, &entry, &call) {
+    let boolean = match public_result(&image, &entry, &call) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !public_shape(&image, &entry, &call, boolean) {
         return None;
     }
+    let args = match public_arguments(&image, &entry, &call, boolean) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let names = match present(&manifest, &signed, 8) {
         Some(v) => v,
         None => {
@@ -1956,14 +2007,16 @@ fn unit_entry(
     if offset >= 1048576 || offset % 4 != 0 || size > 4194304 || size % 16 != 0 {
         return None;
     }
-    Some(UnitInterface {
+    Some(PublicInterface {
+        arguments: args,
+        bool_result: boolean,
         after_interface: after,
         relative_pc: offset as usize,
         frame_bytes: size as usize,
     })
 }
 
-pub fn unit_interface(
+pub fn public_interface(
     image: &[u8],
     used: usize,
     manifest: &[u8],
@@ -1973,7 +2026,7 @@ pub fn unit_interface(
     registered: &[u8; 32],
     selector: &[u8],
     selector_size: usize,
-) -> Option<UnitInterface> {
+) -> Option<PublicInterface> {
     let mut header = Header {
         metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
         header_len: 0,
@@ -2017,7 +2070,7 @@ pub fn unit_interface(
             return None;
         }
     };
-    if !unit_projection(&image, &cntr, &manifest, &signed, &registered) {
+    if !public_projection(&image, &cntr, &manifest, &signed, &registered) {
         return None;
     }
     let domain = b"iroha:ivm:contract-artifact:v1\0";
@@ -2032,5 +2085,42 @@ pub fn unit_interface(
         || !ed25519_dalek::verify_prime_order_prefix(&signer, &signature, &manifest, signed_bytes) {
         return None;
     }
-    unit_entry(&image, &cntr, &manifest, &signed, &selector, selector_size, end)
+    public_entry(&image, &cntr, &manifest, &signed, &selector, selector_size, end)
+}
+
+pub fn unit_interface(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<UnitInterface> {
+    let opened = public_interface(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+    );
+    match opened {
+        Some(v) => {
+            if v.bool_result || v.arguments.words != 0 {
+                return None;
+            }
+            Some(UnitInterface {
+                after_interface: v.after_interface,
+                relative_pc: v.relative_pc,
+                frame_bytes: v.frame_bytes,
+            })
+        }
+        None => None,
+    }
 }

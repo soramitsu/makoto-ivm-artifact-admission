@@ -71,6 +71,10 @@ pub fn admit(profile: Profile, image: &[u8], used: usize) -> Option<Program> {
         first: section.code_start - 48,
         entry_pc: section.code_start - 48,
         frame_bytes: 0,
+        argument_words: 0,
+        schema_start: 0,
+        schema_end: 0,
+        bool_result: false,
         end: used - 48,
         cycles: cycles,
         mode: image[6],
@@ -288,7 +292,35 @@ pub fn unit(
     selector: &[u8],
     selector_size: usize,
 ) -> Option<Program> {
-    let bound = contract_binding::unit_interface(
+    let admitted = public_call(
+        &image,
+        used,
+        &manifest,
+        signed_bytes,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        selector_size,
+    );
+    match admitted {
+        Some(v) => if !v.bool_result && v.argument_words == 0 { Some(v) } else { None },
+        None => None,
+    }
+}
+
+pub fn public_call(
+    image: &[u8],
+    used: usize,
+    manifest: &[u8],
+    signed_bytes: usize,
+    signer: &[u8; 32],
+    signature: &[u8; 64],
+    registered: &[u8; 32],
+    selector: &[u8],
+    selector_size: usize,
+) -> Option<Program> {
+    let bound = contract_binding::public_interface(
         &image,
         used,
         &manifest,
@@ -324,6 +356,10 @@ pub fn unit(
         first: first,
         entry_pc: first + call.relative_pc,
         frame_bytes: call.frame_bytes,
+        argument_words: call.arguments.words,
+        schema_start: call.arguments.start,
+        schema_end: call.arguments.end,
+        bool_result: call.bool_result,
         end: used - 48,
         cycles: 0,
         mode: 0,

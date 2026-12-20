@@ -66,6 +66,10 @@ fn accepted(image: &[u8], program: &c10_admission::Program) -> bool
         || program.first != first
         || program.entry_pc != first
         || program.frame_bytes != 0
+        || program.argument_words != 0
+        || program.schema_start != 0
+        || program.schema_end != 0
+        || program.bool_result
         || program.end != end
         || program.mode != mode
         || program.cycles != cycles
@@ -149,7 +153,7 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
         return false;
     }
     fill(&mut selector, name);
-    let loaded = c10_admission::unit(
+    let loaded = c10_admission::public_call(
         &image,
         used,
         &manifest,
@@ -160,20 +164,51 @@ fn contract(image: &mut [u8], cmd: u8) -> bool
         &selector,
         name,
     );
+    let unit = c10_admission::unit(
+        &image,
+        used,
+        &manifest,
+        n,
+        &signer,
+        &signature,
+        &registered,
+        &selector,
+        name,
+    );
+    if (cmd <= 4 && unit != loaded) || (cmd > 4 && unit != None) {
+        return false;
+    }
     let generic = c10_admission::admit(Profile::C10AbiV1, &image, used);
     if generic != None {
         return false;
     }
     match loaded {
-        None => cmd == 4,
+        None => cmd == 4 || cmd == 6,
         Some(v) => {
-            if cmd != 3 {
+            if cmd != 3 && cmd != 5 {
                 return false;
             }
             let first = size();
             let entry = size();
             let frame = size();
-            v.first == first
+            let mut arguments: usize = 0;
+            let mut boolean = false;
+            if cmd == 5 {
+                arguments = size();
+                boolean = byte() == 1;
+            }
+            if arguments == 0 {
+                if v.schema_start != 0 || v.schema_end != 0 {
+                    return false;
+                }
+            } else if v.schema_end > v.directory
+                || contract_binding::boolean_count(&image, v.schema_start, v.schema_end)
+                    != Some(arguments) {
+                return false;
+            }
+            v.bool_result == boolean
+                && v.argument_words == arguments
+                && v.first == first
                 && v.entry_pc == entry
                 && v.frame_bytes == frame
                 && v.mode == 0
