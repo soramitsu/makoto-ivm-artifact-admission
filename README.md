@@ -88,15 +88,24 @@ An ordinary nontraced writer with a single Bool scalar can also take one Bool ar
 
 The 944-byte `state-block-argument-write.to` comes from Iroha `21e0223ace`. To recover it, run `makoto_certified_world_execution DIR --contract-typed bool block-argument-write` and remove the eight-byte little-endian length from `DIR/2.code.bare`. The image SHA-256 is `0b7d8af03c62a5b2b1a0d78b6372a1ddb8b805b004e3bd6405420825a7a939ab`. The signed writer suite adds this guest and a consistently renamed parameter, compares the exact compact schema bytes returned by Rust, and checks twelve refusals for mismatched arguments, descriptor projections, selector, signature, code hash or write access. These 52 writer images give 64 admissions and 146 refusals before the scoped transfer cases below.
 
-A writer that calls `TRANSFER_ASSET_SCOPED` (0x2c) needs a ledger write claim. Rust classifies the original spelling of each access hint. In `write_keys`, a wildcard covers both State and ledger writes. Otherwise the writer needs both a `state:` key and a nonblank ledger key. A wildcard or ledger entry in `read_keys` alone cannot cover a transfer. An admitted program sets `needs_transfer` and `needs_context`. The executor must authenticate the transfer and stage its effect until the transaction commits. An additional balance query independently sets `needs_balance`.
+A writer that calls `MINT_ASSET` (0x22), `BURN_ASSET` (0x23) or `TRANSFER_ASSET_SCOPED` (0x2c) needs a ledger write claim. Rust classifies the original spelling of each access hint. In `write_keys`, a wildcard covers both State and ledger writes. Otherwise the writer needs both a `state:` key and a nonblank ledger key. A wildcard or ledger entry in `read_keys` alone cannot cover an asset change. An admitted program sets `needs_transfer` and `needs_context`. The executor must authenticate the operation and stage its effect until the transaction commits. An additional balance query independently sets `needs_balance`.
 
-The three signed transfer images come from Iroha `7365a1a9c3`. Run `makoto_certified_world_execution DIR --contract-typed bool MODE` and remove the eight-byte length from `DIR/2.code.bare`. Each stages a Boolean SET and asks to transfer 30 units. The failure guest returns an invalid Unit after the request. The explicit scope guest names dataspace 7. All three pass artifact admission. The comparison checks read-only and mixed hints, conflicting signed keys, changed signatures and registered code hashes. It also re-signs DataSpaceId variants with recomputed TLV digests, including zero, u64::MAX and malformed frames. The full 55-image writer comparison covers 239 decisions, with 74 admissions and 165 refusals.
+The three signed transfer images come from Iroha `7365a1a9c3`. Run `makoto_certified_world_execution DIR --contract-typed bool MODE` and remove the eight-byte length from `DIR/2.code.bare`. Each stages a Boolean SET and asks to transfer 30 units. The failure guest returns an invalid Unit after the request. The explicit scope guest names dataspace 7. All three pass artifact admission. The comparison checks read-only and mixed hints, conflicting signed keys, changed signatures and registered code hashes. It also re-signs DataSpaceId variants with recomputed TLV digests, including zero, u64::MAX and malformed frames. The five additional transfer programs come from Iroha `10f26b14a4`. The four supply programs come from Iroha `8bdcfffc2c`. Each supply image writes one Boolean and requests either one quantity of 30 or two quantities of 30 and 17. The comparison alters both access lists and checks invalid signatures and registered hashes. Across 64 writer images the pinned Rust verifier and Makoto agree on 103 admissions and 215 refusals.
 
 | Mode | SHA-256 of the deployment image |
 | --- | --- |
 | `ledger-transfer` | `8b97f15d886211a8db21a295197d4c0ff94d9a01ccd54ab807db7655bcbebeee` |
 | `ledger-transfer-fail` | `d22462e631984644be283bbd9e8ffe9e2859cb181cdbba5d2bcdd5dd8fd9f593` |
 | `ledger-transfer-ds` | `efb2253a4e88e2db3bf833127c9ba87a98c7ea00d5cb6fafeb4e408e8fdeb886` |
+| `ledger-transfer-return` | `995a6b85efd073f637a209f2d7b93ee7b75af3b0ab0214880bc19eac5d34eeca` |
+| `ledger-pair` | `ea68be9a3f26209d6dd0df46bb4fb8385df78808e40c66a342eaf7219016a7cb` |
+| `ledger-overdraw` | `bc7a061d8e1922a17e2f611319adba16d62ce7b9b5f4773ab8a0cbb6b58bcc66` |
+| `ledger-repeat` | `9309dd1e95e58249ef57ecf116a6d8fcd46ec53c59de80aa2f9bf62ed95913bf` |
+| `ledger-short` | `23360c0f7a1990eed4889aafbee588d020857074e7e1d3809804742f3d95c73b` |
+| `ledger-mint` | `e72b6a09b4e378e2ed2c027e9a8461128b5bd359a717055e12b1fb47e8ede4c4` |
+| `ledger-burn` | `47750e1e4c5992945aa0564c4dd152e1c3d2170343b8597e55b5b9fb67bccae6` |
+| `ledger-mint-pair` | `239f2d9b97adda372c7883c4420b81814377087de7d9d491c9f172acf37d823b` |
+| `ledger-burn-pair` | `32dde2a6d8dbf30489710f43a3eff08c1d5bfa3dd4117a6e06fee187a6fab633` |
 
 A single `StateMap<bool, V>` writer projects one declaration with two possible physical paths. Its key descriptor and value type must match the signature. A separate corpus contains eight admissions and forty refusals for the eight scalar value types.
 

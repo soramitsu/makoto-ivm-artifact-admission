@@ -12,13 +12,13 @@ use program_header::Profile;
 /// the complete initialized prefix and these coordinates unchanged.
 #[derive(Copy)]
 pub struct Program {
-    /// A deployed clock, identity, balance or transfer call anywhere in the protected code requires
+    /// A deployed clock, identity or ledger call anywhere in the protected code requires
     /// a complete authenticated invocation frame, before execution.
     pub needs_context: bool,
     /// One or more protected GET_ACCOUNT_BALANCE calls need a separate
     /// authenticated Global holding in addition to the invocation frame.
     pub needs_balance: bool,
-    /// TRANSFER_ASSET_SCOPED requires authenticated transfer inputs and
+    /// A mint, burn or scoped transfer requires an authenticated definition and
     /// transaction-local effect staging, independently of balance queries.
     pub needs_transfer: bool,
     pub header: usize,
@@ -157,9 +157,10 @@ pub fn identity_service(number: u32) -> bool;
 /// requires a ledger read claim under Rust entrypoint_claim_covers_access.
 /// A wildcard or any nonblank key without the "state:" prefix in either
 /// list covers the read. This claim cannot supply the actual holding.
-/// TRANSFER_ASSET_SCOPED (0x2c) requires a wildcard or named ledger
+/// MINT_ASSET (0x22), BURN_ASSET (0x23) and TRANSFER_ASSET_SCOPED
+/// (0x2c) each require a wildcard or named ledger
 /// key in write_keys. A named ledger key alone gives no State write access.
-/// The host must bind the transfer separately before execution.
+/// The host must bind the ledger write separately before execution.
 /// Enforce this conservative check on every word, including
 /// unreachable calls. A contract using these clock or identity services requires
 /// an authenticated current frame. The signed typed guests at 07ff34887b

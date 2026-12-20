@@ -1098,6 +1098,11 @@ fn writer_cases() -> io::Result<()> {
         transfer.as_slice(),
         include_bytes!("state-ledger-transfer-fail.to").as_slice(),
         scoped.as_slice(),
+        include_bytes!("state-ledger-transfer-return.to").as_slice(),
+        include_bytes!("state-ledger-pair.to").as_slice(),
+        include_bytes!("state-ledger-overdraw.to").as_slice(),
+        include_bytes!("state-ledger-repeat.to").as_slice(),
+        include_bytes!("state-ledger-short.to").as_slice(),
     ] {
         cases.check("transfer", image, "run", true);
         cases.check("signature", image, "run", false);
@@ -1131,6 +1136,27 @@ fn writer_cases() -> io::Result<()> {
             cases.check("other_write_key", &image, "run", false);
         }
     }
+    // Supply operations also need a write claim. Reading the holding
+    // or declaring just the contract-local key never authorizes a debit.
+    for image in [
+        include_bytes!("state-ledger-mint.to").as_slice(),
+        include_bytes!("state-ledger-burn.to").as_slice(),
+        include_bytes!("state-ledger-mint-pair.to").as_slice(),
+        include_bytes!("state-ledger-burn-pair.to").as_slice(),
+    ] {
+        cases.check("supply", image, "run", true);
+        cases.check("signature", image, "run", false);
+        cases.check("registered_hash", image, "run", false);
+        for &(reads, writes, accepted) in claims {
+            let changed = rewrite(image, |c| {
+                let entry = &mut c.entrypoints[0];
+                entry.read_keys = reads.iter().map(|key| (*key).to_owned()).collect();
+                entry.write_keys = writes.iter().map(|key| (*key).to_owned()).collect();
+            });
+            cases.check("supply_claim", &changed, "run", accepted);
+        }
+    }
+
     // Change the final DataSpaceId frame, keeping the directory, TLV
     // digest and signature internally consistent even on rejected cases.
     let meta = ProgramMetadata::parse_for_profile(scoped, ABI).unwrap();

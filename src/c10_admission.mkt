@@ -259,6 +259,10 @@ fn clock_service(number: u32) -> bool {
     number == 0xa8 || number == 0x10021 || number == 0x10022
 }
 
+fn ledger_mutation(number: u32) -> bool {
+    number == 0x22 || number == 0x23 || number == 0x2c
+}
+
 // The signed shape determines which subset of the contract ABI can run.
 fn permitted(services: Services, number: u32) -> bool {
     match services {
@@ -270,7 +274,7 @@ fn permitted(services: Services, number: u32) -> bool {
             || clock_service(number)
             || identity_service(number)
             || number == 0xf9
-            || number == 0x2c
+            || ledger_mutation(number)
             || number == 0x5f
             || number == 4
             || (number >= 0x50 && number <= 0x52)
@@ -316,7 +320,7 @@ fn protected_scan(
             if args == 0xf9 {
                 needs.balance = true;
                 needs.context = true;
-            } else if args == 0x2c {
+            } else if ledger_mutation(args) {
                 needs.transfer = true;
                 needs.context = true;
             } else if clock_service(args) || identity_service(args) {
@@ -733,6 +737,20 @@ fn balance_opening_survives_other_host_calls_and_excludes_other_profiles() {
         && reader == None
         && numeric == None
         && other == None;
+}
+
+#[test]
+fn deployed_supply_calls_require_a_writer_frame_and_ledger_binding() {
+    let mut code = [0x22u8, 0, 0, 0x60, 0, 0x40, 0, 0x48];
+    let mint = protected_scan(&code, 0, 8, Services::StateWriter);
+    let pure = protected_scan(&code, 0, 8, Services::Pure);
+    let reader = protected_scan(&code, 0, 8, Services::StateReader);
+    code[0] = 0x23;
+    let burn = protected_scan(&code, 0, 8, Services::StateWriter);
+    let numeric = protected_scan(&code, 0, 8, Services::Integer);
+    let map = protected_scan(&code, 0, 8, Services::MapReader);
+    assert mint == Some(HostNeeds { context: true, balance: false, transfer: true });
+    assert burn == mint && pure == None && reader == None && numeric == None && map == None;
 }
 
 #[test]
