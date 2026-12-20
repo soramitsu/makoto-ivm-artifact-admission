@@ -825,6 +825,23 @@ fn writer_cases() -> io::Result<()> {
     cases.check("clear", STATE_CLEAR, "run", true);
     cases.check("reserved", STATE_RESERVED, "run", true);
 
+    // Typed Boolean writes count the same slot after SET and again after DEL.
+    let count = include_bytes!("state-count-write.to");
+    cases.check("count_after_set", count, "run", true);
+    cases.check(
+        "count_after_delete",
+        include_bytes!("state-count-clear.to"),
+        "run",
+        true,
+    );
+    cases.check("signature", count, "run", false);
+    cases.check("registered_hash", count, "run", false);
+    let mut invalid = count.to_vec();
+    let at = invalid.len() - 20;
+    assert_eq!(invalid[at..at + 4], 0x6001_0033u32.to_le_bytes());
+    invalid[at..at + 4].copy_from_slice(&0x60ff_ffffu32.to_le_bytes());
+    cases.check("unknown_count", &invalid, "run", false);
+
     for (key, accepted) in [
         ("state:balance", true),
         ("*", true),
