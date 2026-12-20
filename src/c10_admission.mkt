@@ -244,6 +244,7 @@ enum Services {
     Pure,
     Integer,
     StateReader,
+    MapReader,
     StateWriter,
 }
 
@@ -253,6 +254,7 @@ fn permitted(services: Services, number: u32) -> bool {
         Services::Pure => false,
         Services::Integer => number == 0xe0 || (number >= 0x10104 && number <= 0x1010f),
         Services::StateReader => number == 0x10031 || number == 0x10032,
+        Services::MapReader => number == 0x10033 || number == 0x10038,
         Services::StateWriter => number == 2
             || number == 4
             || (number >= 0x50 && number <= 0x52)
@@ -387,7 +389,17 @@ pub fn state_reader(
         &selector,
         selector_size,
     );
-    checked_call(&image, used, bound, Services::StateReader)
+    let selected = match bound {
+        Some(v) => if contract_binding::bool_map(&image, v.after_interface) != None {
+            Services::MapReader
+        } else {
+            Services::StateReader
+        },
+        None => {
+            return None;
+        }
+    };
+    checked_call(&image, used, bound, selected)
 }
 
 pub fn state_writer(
@@ -591,4 +603,15 @@ fn state_writer_permits_scalar_state_calls() {
     assert abort && !exit;
     assert get && set && del && has && length && count;
     assert !no_successor && !publish && !next && !scan;
+}
+
+#[test]
+fn map_reader_uses_the_two_range_calls_without_state_writes() {
+    let count = permitted(Services::MapReader, 0x10033);
+    let scan = permitted(Services::MapReader, 0x10038);
+    let has = permitted(Services::MapReader, 0x10031);
+    let set = permitted(Services::MapReader, 0x51);
+    let del = permitted(Services::MapReader, 0x52);
+    let scalar = permitted(Services::StateReader, 0x10038);
+    assert count && scan && !has && !set && !del && !scalar;
 }

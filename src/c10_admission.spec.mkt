@@ -106,13 +106,16 @@ pub fn public_call(
 
 /// Opt in to the read-only public Unit Kotoage specified by
 /// contract_binding::state_reader_interface. Apply the same typed literal,
-/// direct target and protected return checks as unit. Admit only STATE_HAS
-/// (0x10031) and STATE_LEN (0x10032) as host calls, including unreachable
-/// code. Ordinary public_call, unit and standalone admission exclude them.
+/// direct target and protected return checks as unit. A Bool reader may
+/// call STATE_HAS (0x10031) and STATE_LEN (0x10032). A Boolean-key map
+/// reader may call STATE_COUNT (0x10033) and STATE_SCAN (0x10038), as in
+/// Rust f97cf37652 contract_typed scan. Check every call, reachable or
+/// otherwise. Ordinary public_call, unit and standalone exclude them.
 /// The caller must authenticate the opening state in the contract namespace
 /// and compare each canonical StatePath to the declared scalar name returned
-/// by contract_binding::scalar_name(image, program.directory). A read hint
-/// neither supplies a value nor establishes its absence.
+/// by contract_binding::scalar_name(image, program.directory), or bind
+/// the complete map inventory under contract_binding::bool_map. A read
+/// hint neither supplies a value nor establishes its absence.
 pub fn state_reader(
     image: &[u8],
     used: usize,

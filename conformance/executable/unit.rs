@@ -208,10 +208,10 @@ impl Cases {
                 }
                 for state in states {
                     self.bytes(state.name.as_bytes());
-                    if matches!(self.state, Some(StateProbe::Read)) {
+                    use ivm::EmbeddedStateType as Ty;
+                    if matches!(self.state, Some(StateProbe::Read)) && matches!(state.ty, Ty::Bool) {
                         continue;
                     }
-                    use ivm::EmbeddedStateType as Ty;
                     let value = match &state.ty {
                         Ty::StateMap { key, value } => {
                             assert!(matches!(key.as_ref(), Ty::Bool));
@@ -906,6 +906,41 @@ fn map_cases() -> io::Result<()> {
     io::stdout().write_all(&cases.out)
 }
 
+// Read-only C10 images from f97cf37652. Invalid cursor and page limits
+// pass loader verification and fail during execution.
+fn range_cases() -> io::Result<()> {
+    let mut cases = Cases {
+        state: Some(StateProbe::Read),
+        ..Cases::default()
+    };
+    for image in [
+        include_bytes!("state-range-count.to").as_slice(),
+        include_bytes!("state-range-empty.to").as_slice(),
+        include_bytes!("state-range-full-page.to").as_slice(),
+        include_bytes!("state-range-scan.to").as_slice(),
+        include_bytes!("state-range-zero-limit.to").as_slice(),
+        include_bytes!("state-range-bad-limit.to").as_slice(),
+        include_bytes!("state-range-bad-cursor.to").as_slice(),
+        include_bytes!("state-range-wrong-scope.to").as_slice(),
+    ] {
+        cases.check("map-read", image, "run", true);
+        cases.check("signature", image, "run", false);
+        cases.check("other_map_key", image, "run", false);
+        cases.check("other_map_value", image, "run", false);
+        cases.check("other_read_key", image, "run", false);
+        let unreported = rewrite(image, |c| c.entrypoints[0].read_keys.clear());
+        cases.check("missing_hint", &unreported, "run", false);
+    }
+    cases.out.push(0);
+    eprintln!(
+        "{} signed map reader decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}
+
 fn writer_cases() -> io::Result<()> {
     let mut cases = Cases {
         state: Some(StateProbe::Write),
@@ -965,6 +1000,8 @@ fn writer_cases() -> io::Result<()> {
         include_bytes!("state-multi-contract-abort.to").as_slice(),
         include_bytes!("state-multi-fee-read.to").as_slice(),
         include_bytes!("state-multi-foreign-get.to").as_slice(),
+        include_bytes!("state-multi-large-set.to").as_slice(),
+        include_bytes!("state-multi-large-open.to").as_slice(),
         include_bytes!("state-pair-string.to").as_slice(),
         include_bytes!("state-pair-bytes.to").as_slice(),
         include_bytes!("state-pair-name.to").as_slice(),
@@ -1134,6 +1171,9 @@ fn unit_argument_cases() -> io::Result<()> {
 fn main() -> io::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--unit-args") {
         return unit_argument_cases();
+    }
+    if std::env::args().nth(1).as_deref() == Some("--state-range") {
+        return range_cases();
     }
     if std::env::args().nth(1).as_deref() == Some("--state-map") {
         return map_cases();

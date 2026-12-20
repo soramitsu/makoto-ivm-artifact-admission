@@ -2141,22 +2141,16 @@ fn public_access(
     // state_projection checks every hint is a state key or wildcard.
     // A write claim covers reads, while reads cannot authorize a write.
     let write = !equals(&image, &entry, 8, &empty);
-    let tag = if single_node(&image, &slot) {
-        image[slot.start[1] + 8]
+    let supported = if single_node(&image, &slot) {
+        let tag = image[slot.start[1] + 8];
+        tag == 3 || (state == PublicState::Writer && record_type(tag))
     } else {
         match map_value(&image, &slot) {
-            Some(v) => {
-                if state != PublicState::Writer {
-                    return false;
-                }
-                v
-            }
-            None => {
-                return false;
-            }
+            Some(v) => record_type(v),
+            None => false,
         }
     };
-    (tag == 3 || (state == PublicState::Writer && record_type(tag)))
+    supported
         && equals(&image, &entry, 9, &complete)
         && (write || (state == PublicState::Reader && !equals(&image, &entry, 7, &empty)))
         && state_projection(&image, &cntr, &entry, &manifest, &signed, Profile::C10AbiV1)

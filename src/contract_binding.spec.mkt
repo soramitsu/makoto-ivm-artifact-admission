@@ -110,7 +110,7 @@ pub struct Map {
 }
 
 /// Extract coordinates after successful selection of a Boolean-key StateMap
-/// with a scalar value. Baseline selection allows a read-only map and C10
+/// with a scalar value. Both profiles allow a read-only map and C10
 /// writer selection allows mutation. Selection binds the complete compact type,
 /// exact manifest spelling, declaration name and supported hints.
 pub fn bool_map(image: &[u8], after_interface: usize) -> Option<Map>;
@@ -268,7 +268,8 @@ pub fn public_interface(
 ) -> Option<PublicInterface>;
 
 /// Opt in to a signed public Unit Kotoage with no arguments and one Bool
-/// state. Bind the original state name and type to the signed projection.
+/// state or a single StateMap<bool, V> with a scalar record value.
+/// Bind the original state name and type to the signed projection.
 /// Rust a1fce15b31 validates the name in the value namespace, so "amount" is
 /// legal. Require complete hints, each either "*" or prefixed "state:".
 /// Under entrypoint_claim_covers_access, a key of either class in either
