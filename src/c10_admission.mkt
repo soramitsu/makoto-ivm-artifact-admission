@@ -253,7 +253,8 @@ fn permitted(services: Services, number: u32) -> bool {
         Services::Pure => false,
         Services::Integer => number == 0xe0 || (number >= 0x10104 && number <= 0x1010f),
         Services::StateReader => number == 0x10031 || number == 0x10032,
-        Services::StateWriter => (number >= 0x50 && number <= 0x52)
+        Services::StateWriter => number == 2
+            || (number >= 0x50 && number <= 0x52)
             || (number >= 0x10031 && number <= 0x10033),
     }
 }
@@ -440,6 +441,12 @@ fn checked_call(
         return None;
     }
     let first = section.code_start - 48;
+    let cycles = match byteorder::read_uint(&image, 7, used, 8, Endian::Little) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     Some(Program {
         header: 48,
         first: first,
@@ -451,8 +458,8 @@ fn checked_call(
         bool_result: call.bool_result,
         int_result: call.int_result,
         end: used - 48,
-        cycles: 0,
-        mode: 0,
+        cycles: cycles,
+        mode: image[6],
         count: section.count,
         directory: call.after_interface,
         data_end: section.data_end,
@@ -551,6 +558,12 @@ fn state_writer_permits_only_scalar_state_calls() {
     let scan = protected_words(&code, 0, 12, Services::StateWriter);
     code[4] = 0x34;
     let next = protected_words(&code, 0, 12, Services::StateWriter);
+    code[6] = 0;
+    code[4] = 2;
+    let abort = protected_words(&code, 0, 12, Services::StateWriter);
+    code[4] = 1;
+    let exit = protected_words(&code, 0, 12, Services::StateWriter);
+    assert abort && !exit;
     assert get && set && del && has && length && count;
     assert !no_successor && !publish && !next && !scan;
 }

@@ -171,6 +171,17 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
         }
         i += 1;
     }
+    if used < 48 || used > image.len() {
+        return false;
+    }
+    let mut bound = 0u64;
+    let mut byte_index = 0usize;
+    while byte_index < 8
+        decreases 8 - byte_index
+    {
+        bound |= (image[7 + byte_index] as u64) << (8 * byte_index) as u32;
+        byte_index += 1;
+    }
     !v.bool_result
         && !v.int_result
         && v.argument_words == 0
@@ -179,8 +190,8 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
         && v.first == first
         && v.entry_pc == entry
         && v.frame_bytes == frame
-        && v.mode == 0
-        && v.cycles == 0
+        && v.mode == image[6]
+        && v.cycles == bound
         && v.header == 48
         && v.end == used - 48
 }

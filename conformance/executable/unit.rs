@@ -825,6 +825,18 @@ fn writer_cases() -> io::Result<()> {
     cases.check("clear", STATE_CLEAR, "run", true);
     cases.check("reserved", STATE_RESERVED, "run", true);
 
+    let cycle = include_bytes!("state-cycle.to");
+    let abort = include_bytes!("state-abort.to");
+    cases.check("trace_bound", cycle, "run", true);
+    cases.check("abort", abort, "run", true);
+    cases.check("signature", cycle, "run", false);
+    cases.check("other_selector", abort, "absent", false);
+    let mut missing = cycle.to_vec();
+    missing[7..15].fill(0);
+    cases.check("missing_trace_bound", &missing, "run", false);
+    let mismatch = rewrite(cycle, |c| c.features_bitmap = 0);
+    cases.check("trace_feature_mismatch", &mismatch, "run", false);
+
     // Typed Boolean writes count the same slot after SET and again after DEL.
     let count = include_bytes!("state-count-write.to");
     cases.check("count_after_set", count, "run", true);

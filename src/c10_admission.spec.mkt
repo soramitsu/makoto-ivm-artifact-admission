@@ -125,7 +125,8 @@ pub fn state_reader(
 ) -> Option<Program>;
 
 /// Authenticate a single Bool State writer following the signed projection
-/// rules of contract_binding::state_writer_interface. Allow STATE_GET,
+/// rules of contract_binding::state_writer_interface. Retain its signed
+/// public cycle bound. Allow ABORT (0x02), STATE_GET,
 /// STATE_SET, STATE_DEL (0x50 through 0x52), STATE_HAS, STATE_LEN and STATE_COUNT
 /// (0x10031 through 0x10033). COUNT requires an authenticated inventory
 /// of the visible prefix before the host returns a value. Every instruction, including unreachable calls,

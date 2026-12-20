@@ -1973,6 +1973,12 @@ fn public_projection(
         }
     };
     let abi = program_header::abi_hash(Profile::C10AbiV1);
+    if image.len() < 48 {
+        return false;
+    }
+    // bind_public admits only zero or the signed trace bit. Bind it in
+    // the header, embedded CNTR and projected signature payload together.
+    let features = [image[6], 0, 0, 0, 0, 0, 0, 0];
     let empty = [0u8; 8];
     let none = [0u8];
     if !same(&manifest, code.start, code.end, &registered, 0, 32)
@@ -1981,7 +1987,7 @@ fn public_projection(
         || !projected(&image, &cntr, 2, &manifest, &signed, 2)
         || !projected(&image, &cntr, 1, &manifest, &signed, 3)
         || !projected(&image, &cntr, 3, &manifest, &signed, 4)
-        || !equals(&image, &cntr, 3, &empty)
+        || !equals(&image, &cntr, 3, &features)
         || !equals(&image, &cntr, 4, &none)
         || !equals(&image, &cntr, 5, &empty)
         || !equals(&image, &cntr, 6, &empty)
@@ -2335,11 +2341,13 @@ fn bind_public(
         declares_contract: false,
     };
     let h = program_header::inspect(Profile::C10AbiV1, &image, used, &mut header);
+    let traced = state == PublicState::Writer
+        && header.metadata.mode == 1
+        && header.metadata.cycles != 0;
     if h != Status::Valid
         || !header.declares_contract
         || used < 96
-        || header.metadata.mode != 0
-        || header.metadata.cycles != 0 {
+        || (!traced && (header.metadata.mode != 0 || header.metadata.cycles != 0)) {
         return None;
     }
     let length = match byteorder::read_uint(&image, 52, used, 4, Endian::Little) {

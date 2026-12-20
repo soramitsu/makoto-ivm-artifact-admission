@@ -280,6 +280,9 @@ pub fn state_reader_interface(
 /// state key in the write list. Rust a1fce15b31 accepts an empty read list
 /// in this case. A read-only wildcard never covers a write. The caller
 /// checks bytecode, namespace policy and actual typed records separately.
+/// A writer may declare the public trace bound (header mode 1, nonzero
+/// cycles). Header, CNTR feature bitmap and signed manifest must agree.
+/// No private arguments, memory or proof are supplied by this interface.
 pub fn state_writer_interface(
     image: &[u8],
     used: usize,
