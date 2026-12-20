@@ -97,15 +97,13 @@ impl Cases {
                     ValidatedLiteral::Pointer {
                         type_id, payload, ..
                     } => match type_id {
-                        PointerType::AccountId if payload.len() == 119 => {
-                            norito::decode_canonical_for_admission::<
-                                iroha_data_model::account::AccountId,
-                            >(
-                                payload,
-                                ivm_abi::codec::canonical_norito_decode_limits(payload.len()),
-                            )
-                            .is_ok()
-                        }
+                        PointerType::AccountId => norito::decode_canonical_for_admission::<
+                            iroha_data_model::account::AccountId,
+                        >(
+                            payload,
+                            ivm_abi::codec::canonical_norito_decode_limits(payload.len()),
+                        )
+                        .is_ok(),
                         PointerType::AssetDefinitionId => {
                             ivm_abi::codec::decode_canonical_norito::<
                                 iroha_data_model::asset::AssetDefinitionId,
@@ -118,7 +116,8 @@ impl Cases {
                         .is_ok(),
                         PointerType::Name => ivm_abi::codec::decode_canonical_norito::<
                             iroha_model_base::name::Name,
-                        >(payload).is_ok(),
+                        >(payload)
+                        .is_ok(),
                         PointerType::Int => IntValueV1::decode_frame(payload).is_ok(),
                         PointerType::Decimal => DecimalValueV1::decode_frame(payload).is_ok(),
                         PointerType::Quantity => QuantityValueV1::decode_frame(payload).is_ok(),
@@ -170,9 +169,7 @@ impl Cases {
             }
             None => 2,
         };
-        let id = if p == IvmProfileId::BASELINE_ABI_V1 {
-            0
-        } else if p == IvmProfileId::C10_ABI_V1 {
+        let id = if p == IvmProfileId::C10_ABI_V1 {
             1
         } else if p == IvmProfileId::C10_RUNTIME_LIFECYCLE {
             2
@@ -192,9 +189,9 @@ impl Cases {
 }
 fn main() {
     let paths = std::env::args().skip(1).collect::<Vec<_>>();
-    let baseline = IvmProfileId::BASELINE_ABI_V1;
+    let ordinary = IvmProfileId::C10_ABI_V1;
     let base = std::fs::read(&paths[0]).unwrap();
-    let parsed = ProgramMetadata::parse_for_profile(&base, baseline).unwrap();
+    let parsed = ProgramMetadata::parse_for_profile(&base, ordinary).unwrap();
     let section = parsed.literal_section.unwrap();
     let mut c = Cases {
         out: BufWriter::new(io::stdout()),
@@ -206,7 +203,7 @@ fn main() {
     let prefix = &base[..section.start];
     let code = &base[section.code_offset..];
     let raw =
-        LiteralDirectory::validate(&base, parsed.header_len, Some(section), baseline.policy())
+        LiteralDirectory::validate(&base, parsed.header_len, Some(section), ordinary.policy())
             .unwrap();
     let mut items = Vec::new();
     let mut pointer = None;
@@ -227,7 +224,7 @@ fn main() {
     }
     let index = pointer.unwrap();
     assert_eq!(table(prefix, parsed.header_len, &items, code), base);
-    c.add(baseline, prefix.len(), &base, true);
+    c.add(ordinary, prefix.len(), &base, true);
     for ty in [
         PointerType::Int,
         PointerType::Decimal,
@@ -262,7 +259,7 @@ fn main() {
             } {
                 items[index].1 = encode_tlv(ty, &frame(ty, mantissa, *scale)).unwrap();
                 c.add(
-                    baseline,
+                    ordinary,
                     prefix.len(),
                     &table(prefix, parsed.header_len, &items, code),
                     true,
@@ -275,7 +272,7 @@ fn main() {
             fault[i] ^= 1;
             items[index].1 = encode_tlv(ty, &fault).unwrap();
             c.add(
-                baseline,
+                ordinary,
                 prefix.len(),
                 &table(prefix, parsed.header_len, &items, code),
                 true,
@@ -288,7 +285,7 @@ fn main() {
         ] {
             items[index].1 = encode_tlv(other, &valid).unwrap();
             c.add(
-                baseline,
+                ordinary,
                 prefix.len(),
                 &table(prefix, parsed.header_len, &items, code),
                 true,
@@ -322,7 +319,7 @@ fn main() {
         probe[31..39].copy_from_slice(&crc.to_le_bytes());
         items[index].1 = encode_tlv(PointerType::Json, &probe).unwrap();
         let image = table(prefix, parsed.header_len, &items, code);
-        c.add(baseline, prefix.len(), &image, true);
+        c.add(ordinary, prefix.len(), &image, true);
     }
     let asset = iroha_data_model::asset::AssetDefinitionId::parse_address_literal(
         "6pEP9RjNoZ7beWkT3pLfKoM1dyfi",
@@ -346,19 +343,28 @@ fn main() {
         }
         items[index].1 = encode_tlv(PointerType::AssetDefinitionId, &probe).unwrap();
         let image = table(prefix, parsed.header_len, &items, code);
-        c.add(baseline, prefix.len(), &image, true);
+        c.add(ordinary, prefix.len(), &image, true);
     }
     let sample = "預金".parse::<iroha_model_base::name::Name>().unwrap();
     let nominal = ivm_abi::codec::encode_canonical_norito(&sample).unwrap();
-    for text in ["balance", "預金", "e\u{301}", "has space", &"x".repeat(255), &"x".repeat(256)] {
+    for text in [
+        "balance",
+        "預金",
+        "e\u{301}",
+        "has space",
+        &"x".repeat(255),
+        &"x".repeat(256),
+    ] {
         let mut frame = ivm_abi::codec::encode_canonical_norito(&text.to_owned()).unwrap();
         frame[6..22].copy_from_slice(&nominal[6..22]);
         for mutation in [None, Some(6), Some(31), Some(39)] {
             let mut probe = frame.clone();
-            if let Some(offset) = mutation { probe[offset] ^= 1; }
+            if let Some(offset) = mutation {
+                probe[offset] ^= 1;
+            }
             items[index].1 = encode_tlv(PointerType::Name, &probe).unwrap();
             let image = table(prefix, parsed.header_len, &items, code);
-            c.add(baseline, prefix.len(), &image, true);
+            c.add(ordinary, prefix.len(), &image, true);
         }
     }
     // The signed caller captured by the four-validator comparison is public.
@@ -368,34 +374,41 @@ fn main() {
             .unwrap();
     let account = iroha_data_model::account::AccountId::new(key);
     let original = norito::encode_canonical(&account).unwrap();
-    assert_eq!(original.len(), 119);
+    assert_eq!(original.len(), 98);
+    assert_eq!(original[39], 0);
     let mut account_frames = vec![original.clone()];
-    for at in [6, 31, 39, 118] {
+    for at in [6, 31, 39, 97] {
         let mut changed = original.clone();
         changed[at] ^= 1;
         account_frames.push(changed);
     }
-    for raw in [
-        [0u8; 32],
-        {
-            let mut identity = [0u8; 32];
-            identity[0] = 1;
-            identity
-        },
-        [255u8; 32],
+    for (at, value) in [
+        (39, 2),
+        (40, 49),
+        (48, 0),
+        (48, 8),
+        (49, 0),
+        (49, 200),
+        (97, 255),
     ] {
         let mut changed = original.clone();
-        for (i, byte) in raw.into_iter().enumerate() {
-            changed[40 + 16 + 2 * i] = byte;
-        }
+        changed[at] = value;
         let checksum = norito::core::hardware_crc64(&changed[40..]);
         changed[31..39].copy_from_slice(&checksum.to_le_bytes());
         account_frames.push(changed);
     }
+    for (header, curve) in [(12, 0), (20, 0), (12, 1), (20, 1)] {
+        let mut changed = original.clone();
+        changed[48..50].copy_from_slice(&[header, curve]);
+        let checksum = norito::core::hardware_crc64(&changed[40..]);
+        changed[31..39].copy_from_slice(&checksum.to_le_bytes());
+        account_frames.push(changed);
+    }
+    account_frames.push(original[..97].to_vec());
     for frame in account_frames {
         items[index].1 = encode_tlv(PointerType::AccountId, &frame).unwrap();
         c.add(
-            baseline,
+            ordinary,
             prefix.len(),
             &table(prefix, parsed.header_len, &items, code),
             true,
@@ -405,7 +418,7 @@ fn main() {
         for n in [0, 1, 63, 1024] {
             items[index].1 = encode_tlv(ty, &vec![0xbe; n]).unwrap();
             c.add(
-                baseline,
+                ordinary,
                 prefix.len(),
                 &table(prefix, parsed.header_len, &items, code),
                 true,
@@ -416,30 +429,25 @@ fn main() {
     for i in section.start + 4..section.data_end {
         let mut b = base.clone();
         b[i] ^= 0x80;
-        c.add(baseline, prefix.len(), &b, true);
+        c.add(ordinary, prefix.len(), &b, true);
     }
     for pc in (section.code_offset..base.len()).step_by(4) {
         if matches!(base[pc + 3], 0x34 | 0x35) {
             let mut b = base.clone();
             b[pc..pc + 2].copy_from_slice(&u16::MAX.to_le_bytes());
-            c.add(baseline, prefix.len(), &b, true);
+            c.add(ordinary, prefix.len(), &b, true);
             let mut b = base.clone();
             b[pc + 3] ^= 1;
-            c.add(baseline, prefix.len(), &b, true);
+            c.add(ordinary, prefix.len(), &b, true);
         }
     }
     for path in &paths[1..] {
         let b = std::fs::read(path).unwrap();
-        let parsed = ProgramMetadata::parse_for_profile(&b, baseline).unwrap();
-        c.add(baseline, parsed.literal_section.unwrap().start, &b, true);
+        let parsed = ProgramMetadata::parse_for_profile(&b, ordinary).unwrap();
+        c.add(ordinary, parsed.literal_section.unwrap().start, &b, true);
     }
-    for profile in [
-        baseline,
-        IvmProfileId::C10_ABI_V1,
-        IvmProfileId::C10_GENERIC_CARRIER,
-        IvmProfileId::C10_RUNTIME_LIFECYCLE,
-    ] {
-        let prefix = ProgramMetadata::default().encode_for_profile(profile, 0);
+    for profile in IvmProfileId::IMPLEMENTED {
+        let prefix = ProgramMetadata::default().encode_for_profile(profile);
         for ty in [
             PointerType::Blob,
             PointerType::NoritoBytes,
@@ -474,7 +482,7 @@ fn main() {
         wrong[4] ^= 1;
         c.add(profile, prefix.len(), &wrong, false);
     }
-    let prefix = ProgramMetadata::default().encode_for_profile(IvmProfileId::C10_ABI_V1, 0);
+    let prefix = ProgramMetadata::default().encode_for_profile(IvmProfileId::C10_ABI_V1);
     // All 65535 scalar descriptors and 65535 eight-byte values fit exactly in the Rust 1 MiB image.
     let items = vec![(LiteralKindV1::I64, vec![0; 8]); 65535];
     let b = table(&prefix, prefix.len(), &items, &[]);

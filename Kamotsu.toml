@@ -8,6 +8,7 @@ makoto = "0.1.0"
 modules = ["asset_frame", "json_number", "json_document", "literal_admission", "authority_account", "contract_binding"]
 [dependencies]
 simdutf8 = { path = "../simdutf8" }
+iroha_data_model = { path = "../iroha_data_model" }
 ivm_abi = { path = "../ivm_abi" }
 iroha_primitives = { path = "../iroha_primitives" }
 byteorder = { path = "../byteorder" }

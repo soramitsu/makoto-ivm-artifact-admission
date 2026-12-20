@@ -22,6 +22,9 @@ pub struct Section {
 }
 
 /// The caller supplies the end of its typed CNTR decode, or the fixed-header end for a raw program.
+/// C10 AccountId pointers use a fixed-layout canonical frame carrying the 50-byte
+/// commitment in specs/account_id_commitment.md §2. No controller witness is
+/// required for a literal. Only the archived baseline decodes embedded keys.
 /// An AssetDefinitionId literal requires a compact UUIDv4 frame.
 /// A Json literal requires the same canonical framed payload as the runtime JSON codecs.
 /// Returned coordinates describe only the original immutable image. A Name pointer requires a

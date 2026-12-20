@@ -96,7 +96,13 @@ fn position(image: &[u8], start: usize, s: Section, index: usize) -> Option<usiz
     }
     Some(start + relative as usize)
 }
-fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> LiteralStatus {
+fn payload_status(
+    profile: Profile,
+    kind: Kind,
+    image: &[u8],
+    start: usize,
+    end: usize,
+) -> LiteralStatus {
     if kind == Kind::Json {
         return if json_document::open(&image, start, end) == None {
             LiteralStatus::InvalidPayload
@@ -130,7 +136,10 @@ fn payload_status(kind: Kind, image: &[u8], start: usize, end: usize) -> Literal
         };
     }
     if kind == Kind::AccountId {
-        return account_payload(&image, start, end);
+        if profile == Profile::BaselineAbiV1 {
+            return account_payload(&image, start, end);
+        }
+        return account_id(&image, start, end);
     }
     let numeric = match kind {
         Kind::Int => NumericKind::Integer,
@@ -203,7 +212,7 @@ fn validate_entries(
                 return LiteralStatus::InvalidDirectory;
             }
             let status = if typed {
-                payload_status(view.kind, &image, view.start, view.start + view.length)
+                payload_status(profile, view.kind, &image, view.start, view.start + view.length)
             } else {
                 LiteralStatus::Checked
             };
@@ -352,6 +361,54 @@ fn standalone_layout_requires_the_fixed_header_and_no_contract_interface() {
     image[52] = 82;
     let contract = generic_directory(profile, &image, 57, 49, &mut s);
     assert contract == LiteralStatus::InvalidSections && s.code_start == 49;
+}
+
+fn account_id(image: &[u8], start: usize, end: usize) -> LiteralStatus {
+    if end > image.len() || start > end || end - start != 98 {
+        return LiteralStatus::InvalidPayload;
+    }
+    let mut original = [0u8; 98];
+    let mut i: usize = 0;
+    while i < 98
+        decreases 98 - i
+    {
+        original[i] = image[start + i];
+        i += 1;
+    }
+    let tag = authority_account::schema();
+    let parsed = match frame::open_frame(&original, 98, &tag, 1) {
+        Some(v) => v,
+        None => {
+            return LiteralStatus::InvalidPayload;
+        }
+    };
+    if parsed.layout != Layout::Fixed
+        || parsed.start != 40
+        || account_commitment::read(&original, 40, 98, Layout::Fixed) == None {
+        return LiteralStatus::InvalidPayload;
+    }
+    LiteralStatus::Checked
+}
+
+#[test]
+fn c10_account_literal_checks_the_commitment_and_frame() {
+    let mut raw = [0u8; 58];
+    raw[0] = 50;
+    raw[8] = 12;
+    let mut original = [0u8; 98];
+    let tag = authority_account::schema();
+    let n = frame::write_frame(&mut original, &tag, Layout::Fixed, 1, &raw, 58);
+    assert n == Some(98);
+    let ok = account_id(&original, 0, 98);
+    original[97] ^= 1;
+    let bad_crc = account_id(&original, 0, 98);
+    raw[9] = 1;
+    let m = frame::write_frame(&mut original, &tag, Layout::Fixed, 1, &raw, 58);
+    let bad_curve = account_id(&original, 0, 98);
+    assert m == Some(98)
+        && ok == LiteralStatus::Checked
+        && bad_crc == LiteralStatus::InvalidPayload
+        && bad_curve == LiteralStatus::InvalidPayload;
 }
 
 fn account_payload(image: &[u8], start: usize, end: usize) -> LiteralStatus {

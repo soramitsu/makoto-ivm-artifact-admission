@@ -10,20 +10,23 @@ The directory carries at most 65,536 strictly ordered descriptors. Every byte in
 
 The standalone IVM loader calls `generic_directory` on the original fixed-header image. It authenticates each complete envelope and validates scalar widths. The generic Rust loader accepts opaque nominal payloads. After checking generic syscall policy, the caller invokes `references` to match every indexed opcode to its descriptor kind. Deployed contracts continue to use `check` for their typed payload rules.
 
-The typed literal stage accepts a compact `AccountId` with a single Ed25519 controller after checking the canonical typed frame, controller bytes and prime-order point. `authority_account::encode` constructs that same frame from an authenticated 32-byte public key. Other controller layouts can return `UnsupportedPayload`.
+Under C10, an `AccountId` literal is a 98-byte canonical Norito frame. Its fixed-layout header precedes an eight-byte little-endian length and a 50-byte account commitment. The validator delegates class and curve checks to `account_commitment::read` in `iroha_data_model`. A digest does not carry signing authority.
+
+The archived baseline profile still accepts a compact `AccountId` with a single Ed25519 controller after checking the frame, controller bytes and prime-order point. `authority_account::encode` constructs that historical frame from an authenticated 32-byte public key. Other baseline controller layouts can return `UnsupportedPayload`.
 
 ## Conformance
 
 The Rust oracle invokes `verify_contract_artifact_for_profile` on the original Kotodama tuple-return contract and its mutations, alongside the stock `LiteralDirectory`, pointer codec and nominal numeric decoders. It also checks genuine contracts with structured literals, raw programs under separately selected profiles and the maximum 1 MiB literal image. The checked native driver compares accepted coordinates and rejects invalid bindings and bytes.
 
-Use artifacts from the same Rust build and compiler. The three original `.to` programs come from the Iroha checkout.
+The pinned Rust revision is `a1fce15b3107a013076970f0cba0b91b6e4fe681`. The first comparison replays the 1,805 recorded decisions, including 786 accepted cases and 1,019 refusals. To regenerate them, run the second comparison with libraries from one build and all three original `.to` programs from the same revision. Omit `--write-fixture` to compare the regenerated stream with the stored fixture.
 
 ```sh
 kamotsu test --native
-python3 conformance/compare.py --kamotsu "$KAMOTSU" --iroha "$IROHA" \
+python3 conformance/compare.py --kamotsu "$KAMOTSU"
+python3 conformance/compare.py --write-fixture --kamotsu "$KAMOTSU" --iroha "$IROHA" \
   --ivm-artifact-admission-rlib "$ADMISSION_RLIB" --ivm-abi-rlib "$ABI_RLIB" \
   --iroha-primitives-rlib "$PRIMITIVES_RLIB" --norito-rlib "$NORITO_RLIB" \
-  --iroha-data-model-rlib "$DATA_MODEL_RLIB"
+  --iroha-data-model-rlib "$DATA_MODEL_RLIB" --iroha-model-base-rlib "$MODEL_BASE_RLIB"
 ```
 
 ## Signed baseline Unit entry
