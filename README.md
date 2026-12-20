@@ -42,7 +42,15 @@ The standalone checker also replays 68 signed decisions from the pinned Kotodama
 
 For a parameterized entry, `Program.schema_start` and `Program.schema_end` delimit the original compact schema body inside the immutable image. The execution owner checks the canonical argument record against that schema before entering the selected frame. `Program.argument_words` is one for the supported parameter and zero when absent. `Program.bool_result` selects a single public Boolean result word. The runtime must require exactly 0 or 1, even when the signed image passed preparation.
 
-The 24 signed Boolean comparisons use Kotodama constants, identity functions, a renamed parameter, views and a noncanonical result produced at runtime. Rust admits seven and refuses seventeen, including failures of the parameter name, argument type, schema, result declaration, callable tables, selector and signed projection. To regenerate the standalone, Unit and Boolean comparisons from one Rust build, run the following command.
+The 24 signed Boolean comparisons use Kotodama constants, identity functions, a renamed parameter, views and a noncanonical result produced at runtime. Rust admits seven and refuses seventeen, including failures of the parameter name, argument type, schema, result declaration, callable tables, selector and signed projection.
+
+## Signed C10 Int entries
+
+`c10_admission::public_call` also accepts a Kotoage or View with one Int parameter and an Int result. Both occupy one table word. Each word points to a typed TLV containing the canonical signed 512-bit Int frame. `Program.int_result` selects this profile and `contract_binding::integer_argument` checks the embedded argument schema. The runtime validates the caller's record and the returned pointer. Parameter names use the value namespace, so `amount` is legal for either Int or Bool.
+
+The 26 signed Int comparisons include three compiler-generated identities, three independently signed programs whose invalid results require runtime checks, and twenty refusals. The first binding compiles `seiyaku Sample { kotoage fn run(int value) authorize(anyone) -> int { value } }`. The other compiler outputs cover a View and the parameter `amount`. The runtime controls return a null pointer, point at the argument table or omit the result write.
+
+To regenerate the standalone, Unit, Boolean and Int comparisons, use the following command with libraries from the pinned revision.
 
 ```sh
 python3 conformance/executable/compare.py --kamotsu "$KAMOTSU" \

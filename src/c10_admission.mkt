@@ -75,6 +75,7 @@ pub fn admit(profile: Profile, image: &[u8], used: usize) -> Option<Program> {
         schema_start: 0,
         schema_end: 0,
         bool_result: false,
+        int_result: false,
         end: used - 48,
         cycles: cycles,
         mode: image[6],
@@ -304,7 +305,11 @@ pub fn unit(
         selector_size,
     );
     match admitted {
-        Some(v) => if !v.bool_result && v.argument_words == 0 { Some(v) } else { None },
+        Some(v) => if !v.bool_result && !v.int_result && v.argument_words == 0 {
+            Some(v)
+        } else {
+            None
+        },
         None => None,
     }
 }
@@ -360,6 +365,7 @@ pub fn public_call(
         schema_start: call.arguments.start,
         schema_end: call.arguments.end,
         bool_result: call.bool_result,
+        int_result: call.int_result,
         end: used - 48,
         cycles: 0,
         mode: 0,

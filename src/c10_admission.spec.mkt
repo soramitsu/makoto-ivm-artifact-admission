@@ -20,6 +20,7 @@ pub struct Program {
     pub schema_start: usize,
     pub schema_end: usize,
     pub bool_result: bool,
+    pub int_result: bool,
     pub end: usize,
     pub cycles: u64,
     pub mode: u8,
@@ -76,10 +77,11 @@ pub fn unit(
     selector_size: usize,
 ) -> Option<Program>;
 
-/// As unit, also admit a public Bool-returning Kotoage or View with zero or
-/// one public Bool parameter. The original schema and callable table must
-/// agree. Check the caller's argument record against that schema separately.
-/// Runtime must enforce canonical Bool (0 or 1) or Unit (0) result words.
+/// Also admit ordinary Kotoage and View entries with zero or one Bool argument
+/// returning Bool, or one Int argument returning Int. The original schema,
+/// callable table and signed interface must agree. Runtime checks the argument
+/// record and enforces canonical Bool (0 or 1), Unit (0) or an authenticated
+/// Int pointer. A bad value produced by valid code is an execution fault.
 pub fn public_call(
     image: &[u8],
     used: usize,

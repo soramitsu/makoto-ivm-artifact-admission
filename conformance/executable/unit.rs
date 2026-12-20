@@ -34,7 +34,7 @@ fn rewrite(image: &[u8], mutate: impl FnOnce(&mut EmbeddedContractInterfaceV1)) 
 
 #[derive(Default)]
 struct Cases {
-    boolean: bool,
+    result: Option<&'static str>,
     out: Vec<u8>,
     yes: usize,
     no: usize,
@@ -52,7 +52,9 @@ impl Cases {
         let mut manifest = match &verified {
             Ok(v) => v.manifest().clone(),
             Err(_) => {
-                let original = if self.boolean {
+                let original = if self.result == Some("int") {
+                    integer("kotoage", "value")
+                } else if self.result == Some("bool") {
                     boolean("kotoage", "bool flag", "flag")
                 } else {
                     compile("Sample", "run")
@@ -60,9 +62,9 @@ impl Cases {
                 let valid = ivm::prepare_contract_for_profile(Arc::from(original), ABI).unwrap();
                 let mut m = valid.manifest().clone();
                 m.code_hash = Some(contract_code_hash(image));
-                // Bind malformed Boolean descriptors to their own projection so
+                // Bind malformed typed descriptors to their own projection so
                 // the signature alone cannot account for admission refusal.
-                if self.boolean
+                if self.result.is_some()
                     && let Ok(parsed) = ProgramMetadata::parse_for_profile(image, ABI)
                     && let Some(cntr) = parsed.contract_interface
                 {
@@ -132,7 +134,12 @@ impl Cases {
                 && contract_code_hash(image).as_ref() == hash.as_slice()
         });
         assert_eq!(accepted, want, "{label}: {:?}", verified.as_ref().err());
-        let positive = if self.boolean { 5 } else { 3 };
+        let positive = match self.result {
+            None => 3,
+            Some("bool") => 5,
+            Some("int") => 7,
+            _ => unreachable!(),
+        };
         self.out
             .push(if accepted { positive } else { positive + 1 });
         self.bytes(image);
@@ -148,11 +155,11 @@ impl Cases {
             self.size(loaded.entrypoint_pc(selector).unwrap() as usize);
             let call = &loaded.contract_interface().callables[0];
             self.size(call.frame_bytes as usize);
-            if self.boolean {
+            if let Some(ty) = self.result {
                 self.size(call.argument_word_count().unwrap());
                 let entry = loaded.entrypoint_descriptor(selector).unwrap();
-                assert_eq!(entry.return_type.as_deref(), Some("bool"));
-                self.out.push(1);
+                assert_eq!(entry.return_type.as_deref(), Some(ty));
+                self.out.push(if ty == "int" { 2 } else { 1 });
             }
         } else {
             self.no += 1;
@@ -171,7 +178,7 @@ fn boolean(kind: &str, params: &str, value: &str) -> Vec<u8> {
 
 fn bool_cases() -> io::Result<()> {
     let mut cases = Cases {
-        boolean: true,
+        result: Some("bool"),
         ..Cases::default()
     };
     let yes = boolean("kotoage", "", "true");
@@ -200,6 +207,18 @@ fn bool_cases() -> io::Result<()> {
         .code_offset;
     invalid_return[code + 12..code + 16].copy_from_slice(&0x20b0_0002u32.to_le_bytes());
     cases.check("noncanonical_result", &invalid_return, "run", true);
+    controls(&mut cases, &identity, &yes, "int");
+    cases.out.push(0);
+    eprintln!(
+        "{} signed Bool entry decisions ({} accepted, {} refused)",
+        cases.yes + cases.no,
+        cases.yes,
+        cases.no
+    );
+    io::stdout().write_all(&cases.out)
+}
+
+fn controls(cases: &mut Cases, identity: &[u8], result_image: &[u8], other_type: &str) {
     for label in [
         "other_parameter",
         "other_return",
@@ -208,24 +227,24 @@ fn bool_cases() -> io::Result<()> {
         "registered_hash",
         "frame_tail",
     ] {
-        cases.check(label, &identity, "run", false);
+        cases.check(label, identity, "run", false);
     }
-    cases.check("wrong_selector", &identity, "other", false);
+    cases.check("wrong_selector", identity, "other", false);
     cases.check(
         "missing_schema",
-        &rewrite(&identity, |c| c.entrypoints[0].argument_schema = None),
+        &rewrite(identity, |c| c.entrypoints[0].argument_schema = None),
         "run",
         false,
     );
     cases.check(
         "missing_params",
-        &rewrite(&identity, |c| c.entrypoints[0].params.clear()),
+        &rewrite(identity, |c| c.entrypoints[0].params.clear()),
         "run",
         false,
     );
     cases.check(
         "parameter_name",
-        &rewrite(&identity, |c| {
+        &rewrite(identity, |c| {
             c.entrypoints[0].params[0].name = "other".to_owned()
         }),
         "run",
@@ -233,33 +252,33 @@ fn bool_cases() -> io::Result<()> {
     );
     cases.check(
         "parameter_type",
-        &rewrite(&identity, |c| {
-            c.entrypoints[0].params[0].type_name = "int".to_owned()
+        &rewrite(identity, |c| {
+            c.entrypoints[0].params[0].type_name = other_type.to_owned()
         }),
         "run",
         false,
     );
     cases.check(
         "missing_argument_type",
-        &rewrite(&identity, |c| c.callables[0].arguments.nodes.clear()),
+        &rewrite(identity, |c| c.callables[0].arguments.nodes.clear()),
         "run",
         false,
     );
     cases.check(
         "missing_return_type",
-        &rewrite(&yes, |c| c.entrypoints[0].return_type = None),
+        &rewrite(result_image, |c| c.entrypoints[0].return_type = None),
         "run",
         false,
     );
     cases.check(
         "missing_return_schema",
-        &rewrite(&yes, |c| c.entrypoints[0].return_schema = None),
+        &rewrite(result_image, |c| c.entrypoints[0].return_schema = None),
         "run",
         false,
     );
     cases.check(
         "wrong_return_spelling",
-        &rewrite(&yes, |c| {
+        &rewrite(result_image, |c| {
             c.entrypoints[0].return_type = Some("()".to_owned())
         }),
         "run",
@@ -272,7 +291,7 @@ fn bool_cases() -> io::Result<()> {
         .unwrap();
     cases.check(
         "wrong_return_call",
-        &rewrite(&yes, |c| {
+        &rewrite(result_image, |c| {
             c.callables[0].results = root.callables[0].results.clone()
         }),
         "run",
@@ -280,15 +299,77 @@ fn bool_cases() -> io::Result<()> {
     );
     cases.check(
         "wrong_return_schema",
-        &rewrite(&identity, |c| {
+        &rewrite(identity, |c| {
             c.entrypoints[0].return_schema = root.entrypoints[0].return_schema.clone()
+        }),
+        "run",
+        false,
+    );
+}
+
+fn integer(kind: &str, name: &str) -> Vec<u8> {
+    let source = format!(
+        "seiyaku Sample {{ {kind} fn run(int {name}) authorize(anyone) -> int {{ {name} }} }}"
+    );
+    kotodama_lang::compiler::Compiler::new()
+        .compile_source(&source)
+        .unwrap()
+}
+
+fn int_cases() -> io::Result<()> {
+    // Both typed signatures use the value namespace for parameter names.
+    let amount = boolean("kotoage", "bool amount", "amount");
+    let prepared = ivm::prepare_contract_for_profile(Arc::from(amount), ABI).unwrap();
+    let schema = prepared
+        .entrypoint_descriptor("run")
+        .unwrap()
+        .argument_schema
+        .as_ref()
+        .unwrap();
+    let wire = norito::encode_canonical(schema).unwrap();
+    assert_eq!(&wire[40..], b"\x25\x01\0\0\0\0\0\0\0\x1c\x07\x06amount\x13\x12\x01\0\0\0\0\0\0\0\x09\x05\0\0\0\x04\x03\0\0\0");
+    let mut cases = Cases {
+        result: Some("int"),
+        ..Cases::default()
+    };
+    let identity = integer("kotoage", "value");
+    cases.check("identity", &identity, "run", true);
+    cases.check("view_identity", &integer("view", "value"), "run", true);
+    cases.check("renamed", &integer("kotoage", "amount"), "run", true);
+    // Runtime validates the returned pointer after executing admitted code.
+    let code = ProgramMetadata::parse_for_profile(&identity, ABI)
+        .unwrap()
+        .code_offset;
+    for (label, index, expected, replacement) in [
+        ("null_result", 4, 0x30b6_c000u32, 0x20b0_0000u32),
+        ("table_pointer", 4, 0x30b6_c000, 0x20b6_c000),
+        ("no_result_write", 6, 0x31b7_4000, 0x2000_0000),
+    ] {
+        let mut changed = identity.clone();
+        let at = code + index * 4;
+        assert_eq!(changed[at..at + 4], expected.to_le_bytes());
+        changed[at..at + 4].copy_from_slice(&replacement.to_le_bytes());
+        cases.check(label, &changed, "run", true);
+    }
+    controls(&mut cases, &identity, &identity, "bool");
+    cases.check("other_code", &identity, "run", false);
+    cases.check("other_entry", &identity, "run", false);
+    let flag = boolean("kotoage", "bool value", "value");
+    let descriptor = ProgramMetadata::parse_for_profile(&flag, ABI)
+        .unwrap()
+        .contract_interface
+        .unwrap();
+    cases.check(
+        "wrong_argument_schema",
+        &rewrite(&identity, |c| {
+            c.entrypoints[0].argument_schema = descriptor.entrypoints[0].argument_schema.clone()
         }),
         "run",
         false,
     );
     cases.out.push(0);
     eprintln!(
-        "{} signed Bool entry decisions ({} accepted, {} refused)",
+        "{} signed Int entry decisions ({} accepted, {} refused)",
         cases.yes + cases.no,
         cases.yes,
         cases.no
@@ -297,6 +378,9 @@ fn bool_cases() -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--int") {
+        return int_cases();
+    }
     if std::env::args().nth(1).as_deref() == Some("--bool") {
         return bool_cases();
     }

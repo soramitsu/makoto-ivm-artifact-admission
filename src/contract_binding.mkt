@@ -156,6 +156,12 @@ fn listed(data: &[u8], value: Span, names: &[u8]) -> bool {
 }
 
 fn identifier(data: &[u8], string: Span, entrypoint: bool) -> bool {
+    source_name(&data, string, entrypoint, !entrypoint)
+}
+
+// The parameter namespace allows ordinary value names such as "amount".
+// Only entrypoints receive the hook exemptions or reserve the callable "require".
+fn source_name(data: &[u8], string: Span, entrypoint: bool, type_name: bool) -> bool {
     if string.start >= string.end || string.end > data.len() {
         return false;
     }
@@ -176,7 +182,7 @@ fn identifier(data: &[u8], string: Span, entrypoint: bool) -> bool {
     let function = b"require|";
     if listed(&data, string, &common)
         || (entrypoint && listed(&data, string, &function))
-        || (!entrypoint && listed(&data, string, &types)) {
+        || (type_name && listed(&data, string, &types)) {
         return false;
     }
     let mut i = string.start;
@@ -922,17 +928,23 @@ fn unit_result_callable(image: &[u8], row: &Fields) -> bool {
 
 pub fn boolean_count(image: &[u8], start: usize, end: usize) -> Option<usize> {
     let mut names = MemberNames { starts: [0usize; 16], ends: [0usize; 16] };
-    let count = boolean_members(&image, start, end, &mut names);
+    let count = public_members(&image, start, end, false, &mut names);
     count
+}
+pub fn integer_argument(image: &[u8], start: usize, end: usize) -> bool {
+    let mut names = MemberNames { starts: [0usize; 16], ends: [0usize; 16] };
+    let count = public_members(&image, start, end, true, &mut names);
+    count == Some(1)
 }
 struct MemberNames {
     starts: [usize; 16],
     ends: [usize; 16],
 }
-fn boolean_members(
+fn public_members(
     image: &[u8],
     start: usize,
     end: usize,
+    integer: bool,
     names: &mut MemberNames,
 ) -> Option<usize> {
     if start > end || end > image.len() || end - start > 2048 {
@@ -953,10 +965,11 @@ fn boolean_members(
             return None;
         }
     };
-    if count == 0 || count > 16 {
+    if count == 0 || count > 16 || (integer && count != 1) {
         return None;
     }
-    let kind = [18u8, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 3, 0, 0, 0];
+    let leaf = if integer { 0u8 } else { 3u8 };
+    let kind = [18u8, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, leaf, 0, 0, 0];
     let mut field = members.start + 8;
     let mut i = 0usize;
     while i < count as usize
@@ -983,7 +996,7 @@ fn boolean_members(
                 return None;
             }
         };
-        if name.end - name.start > 64 || !identifier(&image, name, false) {
+        if name.end - name.start > 64 || !source_name(&image, name, false, false) {
             return None;
         }
         let mut j = 0usize;
@@ -1005,9 +1018,17 @@ fn boolean_members(
     }
     Some(i)
 }
-// Check the source names against both original descriptor sequences and the exact CS1
-// callable type. The compact CALL record uses two bytes (Leaf, Bool) for each field.
 fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Arguments) -> bool {
+    typed_arguments(&image, &entry, &call, false, &mut out)
+}
+// Bind each name and leaf kind to both descriptor sequences and the CS1 callable.
+fn typed_arguments(
+    image: &[u8],
+    entry: &Fields,
+    call: &Fields,
+    integer: bool,
+    out: &mut Arguments,
+) -> bool {
     let schema = match present(&image, &entry, 3) {
         Some(v) => v,
         None => {
@@ -1015,7 +1036,7 @@ fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Argumen
         }
     };
     let mut names = MemberNames { starts: [0usize; 16], ends: [0usize; 16] };
-    let opened = boolean_members(&image, schema.start, schema.end, &mut names);
+    let opened = public_members(&image, schema.start, schema.end, integer, &mut names);
     let count = match opened {
         Some(v) => v,
         None => {
@@ -1034,12 +1055,14 @@ fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Argumen
         return false;
     }
     let boolean = [4u8, 98, 111, 111, 108];
+    let int_name = [3u8, 105, 110, 116];
+    let leaf = if integer { 0u8 } else { 3u8 };
     let mut param = params + 8;
     let mut i = 0usize;
     while i < count
         decreases count - i
     {
-        if image[c + 12 + 2 * i] != 5 || image[c + 13 + 2 * i] != 3 {
+        if image[c + 12 + 2 * i] != 5 || image[c + 13 + 2 * i] != leaf {
             return false;
         }
         let src = match payload::read_field(&image, param, pend, Layout::Compact) {
@@ -1060,7 +1083,8 @@ fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Argumen
                 return false;
             }
         };
-        if !equals(&image, &source, 1, &boolean)
+        if (integer && !equals(&image, &source, 1, &int_name))
+            || (!integer && !equals(&image, &source, 1, &boolean))
             || !same(&image, name.start, name.end, &image, names.starts[i], names.ends[i]) {
             return false;
         }
@@ -1409,6 +1433,72 @@ pub fn select_arguments(
         true,
         &mut arguments,
     )
+}
+
+#[test]
+fn integer_argument_requires_one_canonical_named_int_leaf() {
+    // The pinned compiler admits "amount" as a parameter for either leaf.
+    // The Boolean wire is checked in conformance/executable/unit.rs alongside Int.
+    let amount = b"\x25\x01\x00\x00\x00\x00\x00\x00\x00\x1c\x07\x06amount\x13\x12\x01\x00\x00\x00\x00\x00\x00\x00\x09\x05\x00\x00\x00\x04\x03\x00\x00\x00";
+    let renamed = boolean_count(&amount, 0, amount.len());
+    assert renamed == Some(1);
+    // Original schema bytes from the signed Rust C10 identity guest.
+    let mut schema = [
+        36u8,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        27,
+        6,
+        5,
+        118,
+        97,
+        108,
+        117,
+        101,
+        19,
+        18,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        9,
+        5,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let integer = integer_argument(&schema, 0, 37);
+    let boolean = boolean_count(&schema, 0, 37);
+    let truncated = integer_argument(&schema, 0, 36);
+    let past = integer_argument(&schema, 0, 38);
+    assert integer && boolean == None && !truncated && !past;
+    schema[33] = 3;
+    let wrong = integer_argument(&schema, 0, 37);
+    let count = boolean_count(&schema, 0, 37);
+    assert !wrong && count == Some(1);
+    schema[33] = 0;
+    schema[1] = 2;
+    let extra = integer_argument(&schema, 0, 37);
+    assert !extra;
+    schema[1] = 1;
+    schema[12] = 0;
+    let invalid_name = integer_argument(&schema, 0, 37);
+    assert !invalid_name;
 }
 
 #[test]
@@ -1851,16 +1941,22 @@ fn public_projection(
     false
 }
 
+enum PublicKind {
+    Unit,
+    Bool,
+    Int,
+}
+
 // The nominal return schema carries a framed enum node. The embedded CS1
 // callable records the same type as a compact tag or leaf/tag pair.
-fn public_result(image: &[u8], entry: &Fields, call: &Fields) -> Option<bool> {
+fn public_result(image: &[u8], entry: &Fields, call: &Fields) -> Option<PublicKind> {
     let unit = [1u8, 3, 2, 40, 41];
     let unit_schema = [1u8, 14, 13, 1, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0];
     let unit_call = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6];
     if equals(&image, &entry, 4, &unit)
         && equals(&image, &entry, 5, &unit_schema)
         && equals(&image, &call, 3, &unit_call) {
-        return Some(false);
+        return Some(PublicKind::Unit);
     }
     let boolean = [1u8, 5, 4, 98, 111, 111, 108];
     let bool_schema = [1u8, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 3, 0, 0, 0];
@@ -1868,18 +1964,26 @@ fn public_result(image: &[u8], entry: &Fields, call: &Fields) -> Option<bool> {
     if equals(&image, &entry, 4, &boolean)
         && equals(&image, &entry, 5, &bool_schema)
         && equals(&image, &call, 3, &bool_call) {
-        return Some(true);
+        return Some(PublicKind::Bool);
+    }
+    let integer = [1u8, 4, 3, 105, 110, 116];
+    let int_schema = [1u8, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0, 4, 0, 0, 0, 0];
+    let int_call = [67u8, 83, 49, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0];
+    if equals(&image, &entry, 4, &integer)
+        && equals(&image, &entry, 5, &int_schema)
+        && equals(&image, &call, 3, &int_call) {
+        return Some(PublicKind::Int);
     }
     None
 }
 
-fn public_shape(image: &[u8], entry: &Fields, call: &Fields, boolean: bool) -> bool {
+fn public_shape(image: &[u8], entry: &Fields, call: &Fields, allow_view: bool) -> bool {
     let empty = [0u8; 8];
     let none = [0u8];
     let ordinal = [0u8; 4];
     let view = [1u8, 0, 0, 0];
     let complete = [1u8, 1, 1];
-    (equals(&image, &entry, 1, &ordinal) || (boolean && equals(&image, &entry, 1, &view)))
+    (equals(&image, &entry, 1, &ordinal) || (allow_view && equals(&image, &entry, 1, &view)))
         && equals(&image, &entry, 6, &ordinal)
         && equals(&image, &entry, 7, &empty)
         && equals(&image, &entry, 8, &empty)
@@ -1895,21 +1999,23 @@ fn public_arguments(
     image: &[u8],
     entry: &Fields,
     call: &Fields,
-    boolean: bool,
+    kind: PublicKind,
 ) -> Option<Arguments> {
     let empty = [0u8; 8];
     let none = [0u8];
     let empty_call = [67u8, 83, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut args = Arguments { start: 0, end: 0, words: 0 };
     if equals(&image, &entry, 2, &empty) {
-        if !equals(&image, &entry, 3, &none) || !equals(&image, &call, 2, &empty_call) {
+        if kind == PublicKind::Int
+            || !equals(&image, &entry, 3, &none)
+            || !equals(&image, &call, 2, &empty_call) {
             return None;
         }
     } else {
-        if !boolean {
+        if kind == PublicKind::Unit {
             return None;
         }
-        let ok = bool_arguments(&image, &entry, &call, &mut args);
+        let ok = typed_arguments(&image, &entry, &call, kind == PublicKind::Int, &mut args);
         if !ok || args.words != 1 {
             return None;
         }
@@ -1950,16 +2056,16 @@ fn public_entry(
             return None;
         }
     };
-    let boolean = match public_result(&image, &entry, &call) {
+    let kind = match public_result(&image, &entry, &call) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    if !public_shape(&image, &entry, &call, boolean) {
+    if !public_shape(&image, &entry, &call, kind != PublicKind::Unit) {
         return None;
     }
-    let args = match public_arguments(&image, &entry, &call, boolean) {
+    let args = match public_arguments(&image, &entry, &call, kind) {
         Some(v) => v,
         None => {
             return None;
@@ -2009,7 +2115,8 @@ fn public_entry(
     }
     Some(PublicInterface {
         arguments: args,
-        bool_result: boolean,
+        bool_result: kind == PublicKind::Bool,
+        int_result: kind == PublicKind::Int,
         after_interface: after,
         relative_pc: offset as usize,
         frame_bytes: size as usize,
@@ -2112,7 +2219,7 @@ pub fn unit_interface(
     );
     match opened {
         Some(v) => {
-            if v.bool_result || v.arguments.words != 0 {
+            if v.bool_result || v.int_result || v.arguments.words != 0 {
                 return None;
             }
             Some(UnitInterface {
