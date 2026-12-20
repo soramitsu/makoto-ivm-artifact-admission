@@ -83,7 +83,8 @@ pub enum BoolAccess {
 /// or a key starting with "state:" in the write list gives State write
 /// access. Either list can cover State reads. State suffixes need not
 /// match declarations. Any other key is a ledger hint, which covers
-/// ledger reads in either list but grants no State access. A wildcard
+/// ledger reads in either list and ledger writes only in the write list.
+/// A named ledger hint grants no State access. A wildcard
 /// in either list also covers ledger reads. Historical scalar execution
 /// retains its local refusal for named ledger hints.
 /// Inspect the selected scalar declaration only after signature and entry projection checks.
@@ -225,6 +226,9 @@ pub struct PublicInterface {
     /// The authenticated descriptor covers ledger reads through either
     /// a wildcard or a named ledger hint. Execution checks the actual pair.
     pub ledger_read: bool,
+    /// C10 LedgerWrite coverage in the signed entrypoint's write list.
+    /// The host separately checks the requested ledger effect.
+    pub ledger_write: bool,
     pub after_interface: usize,
     pub relative_pc: usize,
     pub frame_bytes: usize,

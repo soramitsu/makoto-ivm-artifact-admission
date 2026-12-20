@@ -1090,6 +1090,91 @@ fn writer_cases() -> io::Result<()> {
         }
     }
 
+    // The signed writer stages a State SET and a separate scoped asset transfer.
+    // The false Unit return and explicit dataspace are runtime decisions.
+    let transfer = include_bytes!("state-ledger-transfer.to");
+    let scoped = include_bytes!("state-ledger-transfer-ds.to");
+    for image in [
+        transfer.as_slice(),
+        include_bytes!("state-ledger-transfer-fail.to").as_slice(),
+        scoped.as_slice(),
+    ] {
+        cases.check("transfer", image, "run", true);
+        cases.check("signature", image, "run", false);
+        cases.check("registered_hash", image, "run", false);
+    }
+    // A wildcard grants both writes. Otherwise the entry needs distinct
+    // State and ledger claims in its write list, independently of reads.
+    let claims: &[(&[&str], &[&str], bool)] = &[
+        (&[], &["*"], true),
+        (&[], &["state:balance", "asset:balance"], true),
+        (&["state:balance"], &["ledger:account", "state:other"], true),
+        (&[], &["state:other", " state:balance"], true),
+        (&[], &["state:other", "*"], true),
+        (&[], &["state:balance"], false),
+        (&["*"], &["state:balance"], false),
+        (&["asset:balance"], &["state:balance"], false),
+        (&["state:balance"], &["asset:balance"], false),
+        (&["*"], &[], false),
+        (&[], &["state:balance", "state:other"], false),
+        (&[], &["state:balance", ""], false),
+        (&[], &["state:balance", "   "], false),
+    ];
+    for &(reads, writes, accepted) in claims {
+        let image = rewrite(transfer, |c| {
+            let entry = &mut c.entrypoints[0];
+            entry.read_keys = reads.iter().map(|key| (*key).to_owned()).collect();
+            entry.write_keys = writes.iter().map(|key| (*key).to_owned()).collect();
+        });
+        cases.check("transfer_claim", &image, "run", accepted);
+        if writes == ["ledger:account", "state:other"] {
+            cases.check("other_write_key", &image, "run", false);
+        }
+    }
+    // Change the final DataSpaceId frame, keeping the directory, TLV
+    // digest and signature internally consistent even on rejected cases.
+    let meta = ProgramMetadata::parse_for_profile(scoped, ABI).unwrap();
+    let end = meta.literal_section.unwrap().data_end;
+    let start = end - (7 + 49 + 32);
+    let dataspace = &scoped[start + 7..end - 32];
+    assert_eq!(&dataspace[40..], &[8, 7, 0, 0, 0, 0, 0, 0, 0]);
+    for (label, accepted) in [
+        ("original", true),
+        ("dataspace_zero", true),
+        ("dataspace_max", true),
+        ("dataspace_schema", false),
+        ("dataspace_layout", false),
+        ("dataspace_width", false),
+        ("dataspace_crc", false),
+    ] {
+        let mut payload = dataspace.to_vec();
+        match label {
+            "dataspace_zero" => payload[41..].fill(0),
+            "dataspace_max" => payload[41..].fill(0xff),
+            "dataspace_schema" => payload[6] ^= 1,
+            "dataspace_layout" => payload[39] = 0,
+            "dataspace_width" => payload[40] = 7,
+            _ => {}
+        }
+        let crc = norito::core::crc64_fallback(&payload[40..]);
+        payload[31..39].copy_from_slice(&crc.to_le_bytes());
+        if label == "dataspace_crc" {
+            payload[31] ^= 1;
+        }
+        let tlv = ivm_abi::pointer_abi::encode_tlv(
+            ivm_abi::pointer_abi::PointerType::DataSpaceId,
+            &payload,
+        )
+        .unwrap();
+        let mut image = scoped.to_vec();
+        image[start..end].copy_from_slice(&tlv);
+        if label == "original" {
+            assert_eq!(image, scoped);
+        } else {
+            cases.check(label, &image, "run", accepted);
+        }
+    }
+
     // Typed Boolean writes count the same slot after SET and again after DEL.
     let count = include_bytes!("state-count-write.to");
     cases.check("count_after_set", count, "run", true);

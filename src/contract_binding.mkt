@@ -639,11 +639,12 @@ fn lists(image: &[u8], entry: &Fields, field: usize, want: u8) -> bool {
     false
 }
 
+fn ledger_write_claim(image: &[u8], entry: &Fields) -> bool {
+    lists(&image, &entry, 8, 1) || lists(&image, &entry, 8, 3)
+}
+
 fn ledger_read_claim(image: &[u8], entry: &Fields) -> bool {
-    lists(&image, &entry, 7, 1)
-        || lists(&image, &entry, 8, 1)
-        || lists(&image, &entry, 7, 3)
-        || lists(&image, &entry, 8, 3)
+    ledger_write_claim(&image, &entry) || lists(&image, &entry, 7, 1) || lists(&image, &entry, 7, 3)
 }
 
 // Rust's complete-hint coverage (ivm_artifact_admission policy,
@@ -2353,6 +2354,7 @@ fn public_entry(
     }
     Some(PublicInterface {
         ledger_read: ledger_read_claim(&image, &entry),
+        ledger_write: ledger_write_claim(&image, &entry),
         arguments: bound.args,
         integer_mask: bound.integers,
         bool_result: kind == PublicKind::Bool,
@@ -2627,10 +2629,12 @@ fn named_ledger_hints_cannot_replace_state_hints() {
     entry.end[7] = 34;
     entry.end[8] = 17;
     let ledger = ledger_read_claim(&image, &entry);
+    let absent = ledger_write_claim(&image, &entry);
     let state = hint_access(&image, &entry);
     entry.start[8] = 17;
     entry.end[8] = 34;
     let only_ledger = hint_access(&image, &entry);
+    let permitted = ledger_write_claim(&image, &entry);
     entry.start[7] = 0;
     entry.end[7] = 17;
     let read = hint_access(&image, &entry);
@@ -2638,6 +2642,8 @@ fn named_ledger_hints_cannot_replace_state_hints() {
     image[48] = 0;
     let historic = hints_supported(&image, &entry, 8);
     assert ledger
+        && !absent
+        && permitted
         && mixed
         && state == BoolAccess::Write
         && only_ledger == BoolAccess::Unavailable

@@ -69,3 +69,9 @@ pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section)
 /// Check the exact current AccountId payload shared by immutable literals
 /// and runtime inputs. The caller separately checks the AccountId TLV.
 pub fn account_id(image: &[u8], start: usize, end: usize) -> LiteralStatus;
+
+/// Validate the canonical DataSpaceId payload shared by C10 signed literals
+/// and runtime arguments, excluding its outer TLV. Rust encodes a compact
+/// one-field tuple with an eight-byte little-endian u64 at start + 41.
+/// All u64 values are valid identifiers. Route eligibility is a host check.
+pub fn dataspace_id(image: &[u8], start: usize, end: usize) -> LiteralStatus;

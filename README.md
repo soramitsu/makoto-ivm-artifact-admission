@@ -12,6 +12,8 @@ The standalone IVM loader calls `generic_directory` on the original fixed-header
 
 Under C10, an `AccountId` literal is a 98-byte canonical Norito frame. Its fixed-layout header precedes an eight-byte little-endian length and a 50-byte account commitment. The validator delegates class and curve checks to `account_commitment::read` in `iroha_data_model`. A digest does not carry signing authority.
 
+The C10 `DataSpaceId` literal has pointer tag 10 and a 49-byte compact Norito frame. `literal_admission::dataspace_id` checks the nominal schema, checksum and one eight-byte field. Its little-endian identifier can be any u64. Execution determines whether the requested scope is valid for the selected asset.
+
 The archived baseline profile still accepts a compact `AccountId` with a single Ed25519 controller after checking the frame, controller bytes and prime-order point. `authority_account::encode` constructs that historical frame from an authenticated 32-byte public key. Other baseline controller layouts can return `UnsupportedPayload`.
 
 ## C10 standalone executable admission
@@ -84,7 +86,17 @@ The signed writer comparison uses the original Rust `contract_state::artifact(fa
 
 An ordinary nontraced writer with a single Bool scalar can also take one Bool argument and return Unit. The binder verifies that the parameter, embedded schema and CS1 leaf agree and match the signed projection. Each invocation must bind its own record and check any review against the exact schema span before execution. Readers, map and grouped writers, and writers with a trace bound still require zero arguments.
 
-The 944-byte `state-block-argument-write.to` comes from Iroha `21e0223ace`. To recover it, run `makoto_certified_world_execution DIR --contract-typed bool block-argument-write` and remove the eight-byte little-endian length from `DIR/2.code.bare`. The image SHA-256 is `0b7d8af03c62a5b2b1a0d78b6372a1ddb8b805b004e3bd6405420825a7a939ab`. The signed writer suite adds this guest and a consistently renamed parameter, compares the exact compact schema bytes returned by Rust, and checks twelve refusals for mismatched arguments, descriptor projections, selector, signature, code hash or write access. These 52 writer images give 64 admissions and 146 refusals.
+The 944-byte `state-block-argument-write.to` comes from Iroha `21e0223ace`. To recover it, run `makoto_certified_world_execution DIR --contract-typed bool block-argument-write` and remove the eight-byte little-endian length from `DIR/2.code.bare`. The image SHA-256 is `0b7d8af03c62a5b2b1a0d78b6372a1ddb8b805b004e3bd6405420825a7a939ab`. The signed writer suite adds this guest and a consistently renamed parameter, compares the exact compact schema bytes returned by Rust, and checks twelve refusals for mismatched arguments, descriptor projections, selector, signature, code hash or write access. These 52 writer images give 64 admissions and 146 refusals before the scoped transfer cases below.
+
+A writer that calls `TRANSFER_ASSET_SCOPED` (0x2c) needs a ledger write claim. Rust classifies the original spelling of each access hint. In `write_keys`, a wildcard covers both State and ledger writes. Otherwise the writer needs both a `state:` key and a nonblank ledger key. A wildcard or ledger entry in `read_keys` alone cannot cover a transfer. An admitted program sets `needs_transfer` and `needs_context`. The executor must authenticate the transfer and stage its effect until the transaction commits. An additional balance query independently sets `needs_balance`.
+
+The three signed transfer images come from Iroha `7365a1a9c3`. Run `makoto_certified_world_execution DIR --contract-typed bool MODE` and remove the eight-byte length from `DIR/2.code.bare`. Each stages a Boolean SET and asks to transfer 30 units. The failure guest returns an invalid Unit after the request. The explicit scope guest names dataspace 7. All three pass artifact admission. The comparison checks read-only and mixed hints, conflicting signed keys, changed signatures and registered code hashes. It also re-signs DataSpaceId variants with recomputed TLV digests, including zero, u64::MAX and malformed frames. The full 55-image writer comparison covers 239 decisions, with 74 admissions and 165 refusals.
+
+| Mode | SHA-256 of the deployment image |
+| --- | --- |
+| `ledger-transfer` | `8b97f15d886211a8db21a295197d4c0ff94d9a01ccd54ab807db7655bcbebeee` |
+| `ledger-transfer-fail` | `d22462e631984644be283bbd9e8ffe9e2859cb181cdbba5d2bcdd5dd8fd9f593` |
+| `ledger-transfer-ds` | `efb2253a4e88e2db3bf833127c9ba87a98c7ea00d5cb6fafeb4e408e8fdeb886` |
 
 A single `StateMap<bool, V>` writer projects one declaration with two possible physical paths. Its key descriptor and value type must match the signature. A separate corpus contains eight admissions and forty refusals for the eight scalar value types.
 

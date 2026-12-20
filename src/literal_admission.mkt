@@ -132,6 +132,9 @@ fn payload_status(
         }
         return LiteralStatus::Checked;
     }
+    if kind == Kind::DataSpaceId && profile == Profile::C10AbiV1 {
+        return dataspace_id(&image, start, end);
+    }
     if kind == Kind::AssetDefinitionId {
         return if asset_frame::decode(&image, start, end) != None {
             LiteralStatus::Checked
@@ -678,4 +681,51 @@ fn account_literal_checks_the_canonical_header_and_rejects_the_zero_key() {
     assert bad_crc == LiteralStatus::InvalidPayload
         && rewritten == Some(119)
         && low_order == LiteralStatus::InvalidPayload;
+}
+
+pub fn dataspace_id(image: &[u8], start: usize, end: usize) -> LiteralStatus {
+    if end > image.len() || start > end || end - start != 49 {
+        return LiteralStatus::InvalidPayload;
+    }
+    let mut original = [0u8; 49];
+    let mut i: usize = 0;
+    while i < 49
+        decreases 49 - i
+    {
+        original[i] = image[start + i];
+        i += 1;
+    }
+    let name = b"iroha_data_model::nexus::DataSpaceId";
+    let tag = sha256::schema_hash(&name);
+    let parsed = match frame::open_frame(&original, 49, &tag, 1) {
+        Some(v) => v,
+        None => {
+            return LiteralStatus::InvalidPayload;
+        }
+    };
+    if parsed.layout != Layout::Compact || parsed.start != 40 || original[40] != 8 {
+        return LiteralStatus::InvalidPayload;
+    }
+    LiteralStatus::Checked
+}
+
+#[test]
+fn scoped_transfer_literal_checks_the_nominal_frame_in_its_original_range() {
+    let mut raw = [0u8; 49];
+    raw[40] = 8;
+    raw[41] = 7;
+    let name = b"iroha_data_model::nexus::DataSpaceId";
+    let tag = sha256::schema_hash(&name);
+    let used = frame::seal_frame(&mut raw, &tag, Layout::Compact, 1, 49);
+    let original = dataspace_id(&raw, 0, 49);
+    let short = dataspace_id(&raw, 0, 48);
+    let outside = dataspace_id(&raw, 1, 50);
+    raw[41] = 8;
+    let damaged = dataspace_id(&raw, 0, 49);
+    raw[40] = 7;
+    let sealed = frame::seal_frame(&mut raw, &tag, Layout::Compact, 1, 49);
+    let length = dataspace_id(&raw, 0, 49);
+    assert used == Some(49) && sealed == Some(49) && original == LiteralStatus::Checked;
+    assert short == LiteralStatus::InvalidPayload && outside == LiteralStatus::InvalidPayload;
+    assert damaged == LiteralStatus::InvalidPayload && length == LiteralStatus::InvalidPayload;
 }

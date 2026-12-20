@@ -69,6 +69,7 @@ pub fn admit(profile: Profile, image: &[u8], used: usize) -> Option<Program> {
     Some(Program {
         needs_context: false,
         needs_balance: false,
+        needs_transfer: false,
         header: 48,
         first: section.code_start - 48,
         entry_pc: section.code_start - 48,
@@ -269,6 +270,7 @@ fn permitted(services: Services, number: u32) -> bool {
             || clock_service(number)
             || identity_service(number)
             || number == 0xf9
+            || number == 0x2c
             || number == 0x5f
             || number == 4
             || (number >= 0x50 && number <= 0x52)
@@ -280,10 +282,11 @@ fn permitted(services: Services, number: u32) -> bool {
     }
 }
 
-enum HostNeeds {
-    NoneRequired,
-    Context,
-    Balance,
+#[derive(Copy)]
+struct HostNeeds {
+    context: bool,
+    balance: bool,
+    transfer: bool,
 }
 
 fn protected_scan(
@@ -295,7 +298,7 @@ fn protected_scan(
     if start >= used || used > image.len() || (used - start) % 4 != 0 {
         return None;
     }
-    let mut needs = HostNeeds::NoneRequired;
+    let mut needs = HostNeeds { context: false, balance: false, transfer: false };
     let words = (used - start) / 4;
     let mut i: usize = 0;
     while i < words
@@ -311,10 +314,13 @@ fn protected_scan(
                 return None;
             }
             if args == 0xf9 {
-                needs = HostNeeds::Balance;
-            } else if needs == HostNeeds::NoneRequired
-                && (clock_service(args) || identity_service(args)) {
-                needs = HostNeeds::Context;
+                needs.balance = true;
+                needs.context = true;
+            } else if args == 0x2c {
+                needs.transfer = true;
+                needs.context = true;
+            } else if clock_service(args) || identity_service(args) {
+                needs.context = true;
             }
         }
         if op == 0x4b || !instruction(Profile::C10AbiV1, op, args, true) {
@@ -499,7 +505,7 @@ fn checked_call(
             return None;
         }
     };
-    if needs == HostNeeds::Balance && !call.ledger_read {
+    if (needs.balance && !call.ledger_read) || (needs.transfer && !call.ledger_write) {
         return None;
     }
     let first = section.code_start - 48;
@@ -510,8 +516,9 @@ fn checked_call(
         }
     };
     Some(Program {
-        needs_context: needs != HostNeeds::NoneRequired,
-        needs_balance: needs == HostNeeds::Balance,
+        needs_context: needs.context,
+        needs_balance: needs.balance,
+        needs_transfer: needs.transfer,
         header: 48,
         first: first,
         entry_pc: first + call.relative_pc,
@@ -611,9 +618,9 @@ fn clock_services_require_the_invocation_profile() {
     let gap = protected_words(&code, 0, 8, Services::StateWriter);
     code[2] = 0;
     let now = protected_scan(&code, 0, 8, Services::StateWriter);
-    assert height == Some(HostNeeds::Context)
-        && time == Some(HostNeeds::Context)
-        && now == Some(HostNeeds::Context)
+    assert height == Some(HostNeeds { context: true, balance: false, transfer: false })
+        && time == Some(HostNeeds { context: true, balance: false, transfer: false })
+        && now == Some(HostNeeds { context: true, balance: false, transfer: false })
         && !pure
         && !gap;
 }
@@ -685,7 +692,7 @@ fn map_reader_uses_the_two_range_calls_without_state_writes() {
 fn deployed_identity_requires_a_frame_even_after_a_halt() {
     let mut code = [0u8, 0, 0, 0x49, 0x5f, 0, 0, 0x60, 0, 0x40, 0, 0x48];
     let comparison = protected_scan(&code, 0, 12, Services::StateWriter);
-    assert comparison == Some(HostNeeds::NoneRequired);
+    assert comparison == Some(HostNeeds { context: false, balance: false, transfer: false });
     let calls = [0xa4u8, 0x23, 0x24, 0x25, 0x27];
     let mut i = 0usize;
     while i < calls.len()
@@ -698,7 +705,7 @@ fn deployed_identity_requires_a_frame_even_after_a_halt() {
         let map = protected_scan(&code, 0, 12, Services::MapReader);
         let pure = protected_scan(&code, 0, 12, Services::Pure);
         let integer = protected_scan(&code, 0, 12, Services::Integer);
-        assert writer == Some(HostNeeds::Context)
+        assert writer == Some(HostNeeds { context: true, balance: false, transfer: false })
             && reader == None
             && map == None
             && pure == None
@@ -721,9 +728,27 @@ fn balance_opening_survives_other_host_calls_and_excludes_other_profiles() {
     let numeric = protected_scan(&code, 0, 12, Services::Integer);
     code[0] = 0xfa;
     let other = protected_scan(&code, 0, 12, Services::StateWriter);
-    assert needs == Some(HostNeeds::Balance)
+    assert needs == Some(HostNeeds { context: true, balance: true, transfer: false })
         && pure == None
         && reader == None
         && numeric == None
         && other == None;
+}
+
+#[test]
+fn deployed_transfers_need_a_frame_and_do_not_displace_balance_reads() {
+    let mut code = [0x2cu8, 0, 0, 0x60, 0xa8, 0, 0, 0x60, 0, 0x40, 0, 0x48];
+    let writer = protected_scan(&code, 0, 12, Services::StateWriter);
+    let pure = protected_scan(&code, 0, 12, Services::Pure);
+    let reader = protected_scan(&code, 0, 12, Services::StateReader);
+    let numeric = protected_scan(&code, 0, 12, Services::Integer);
+    assert writer == Some(HostNeeds { context: true, balance: false, transfer: true });
+    assert pure == None && reader == None && numeric == None;
+    code[4] = 0xf9;
+    let first = protected_scan(&code, 0, 12, Services::StateWriter);
+    code[0] = 0xf9;
+    code[4] = 0x2c;
+    let last = protected_scan(&code, 0, 12, Services::StateWriter);
+    assert first == Some(HostNeeds { context: true, balance: true, transfer: true });
+    assert first == last;
 }
