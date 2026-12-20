@@ -887,6 +887,29 @@ fn single_entry_access(image: &[u8], cntr: &Fields) -> BoolAccess {
     hint_access(&image, &entry)
 }
 
+pub fn scalar_tag(image: &[u8], after_interface: usize) -> Option<u8> {
+    let first = interface_start(&image);
+    let cntr = match fields(&image, first, after_interface, 14) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let scalar = match scalar_field(&image, &cntr) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let tag = image[scalar.start[1] + 8];
+    if !record_type(tag)
+        || string_span(&image, &scalar, 0) == None
+        || single_entry_access(&image, &cntr) == BoolAccess::Unavailable {
+        return None;
+    }
+    Some(tag)
+}
+
 pub fn record_access(image: &[u8], after_interface: usize, tag: u8) -> BoolAccess {
     let first = interface_start(&image);
     let cntr = match fields(&image, first, after_interface, 14) {
@@ -2100,7 +2123,8 @@ fn public_access(
     // state_projection checks every hint is a state key or wildcard.
     // A write claim covers reads, while reads cannot authorize a write.
     let write = !equals(&image, &entry, 8, &empty);
-    image[slot.start[1] + 8] == 3
+    let tag = image[slot.start[1] + 8];
+    (tag == 3 || (state == PublicState::Writer && record_type(tag)))
         && equals(&image, &entry, 9, &complete)
         && (write || (state == PublicState::Reader && !equals(&image, &entry, 7, &empty)))
         && state_projection(&image, &cntr, &entry, &manifest, &signed, Profile::C10AbiV1)

@@ -124,15 +124,17 @@ pub fn state_reader(
     selector_size: usize,
 ) -> Option<Program>;
 
-/// Authenticate a single Bool State writer following the signed projection
+/// Authenticate a single scalar State writer following the signed projection
 /// rules of contract_binding::state_writer_interface. Retain its signed
 /// public cycle bound. Allow ABORT (0x02), STATE_GET,
 /// STATE_SET, STATE_DEL (0x50 through 0x52), STATE_HAS, STATE_LEN and STATE_COUNT
-/// (0x10031 through 0x10033). COUNT requires an authenticated inventory
+/// (0x10031 through 0x10033). The signed typed guests at 07ff34887b
+/// also exercise the Int (0x10100..0x1011a) and Decimal (0x10120..0x10130)
+/// services with the usual staged gas charges. COUNT requires an authenticated inventory
 /// of the visible prefix before the host returns a value. Every instruction, including unreachable calls,
 /// is checked. Use the same typed literal and protected frame rules as unit.
 /// Admission verifies the envelope of each NoritoBytes literal. The host
-/// checks the actual scoped path, typed Bool record, scratch and output
+/// checks the actual scoped path, typed scalar record, scratch and output
 /// allowances, and discards all pending changes on a failed return.
 pub fn state_writer(
     image: &[u8],

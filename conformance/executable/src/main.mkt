@@ -141,13 +141,6 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
     if cmd != 13 && cmd != 15 {
         return false;
     }
-    let access = contract_binding::bool_access(&image, v.directory);
-    if access == BoolAccess::Unavailable
-        || (cmd == 15 && access != BoolAccess::Write)
-        || contract_binding::record_access(&image, v.directory, 3) != access
-        || contract_binding::record_access(&image, v.directory, 0) != BoolAccess::Unavailable {
-        return false;
-    }
     let first = size();
     let entry = size();
     let frame = size();
@@ -170,6 +163,18 @@ fn check_state(image: &[u8], used: usize, cmd: u8, program: Option<c10_admission
             return false;
         }
         i += 1;
+    }
+    let tag = if cmd == 15 { byte() } else { 3u8 };
+    let other = if tag == 0 { 3u8 } else { 0u8 };
+    let access = contract_binding::record_access(&image, v.directory, tag);
+    let boolean = contract_binding::bool_access(&image, v.directory);
+    if contract_binding::scalar_tag(&image, v.directory) != Some(tag)
+        || access == BoolAccess::Unavailable
+        || (cmd == 15 && access != BoolAccess::Write)
+        || (tag == 3 && boolean != access)
+        || (tag != 3 && boolean != BoolAccess::Unavailable)
+        || contract_binding::record_access(&image, v.directory, other) != BoolAccess::Unavailable {
+        return false;
     }
     if used < 48 || used > image.len() {
         return false;

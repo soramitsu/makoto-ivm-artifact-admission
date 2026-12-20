@@ -152,6 +152,11 @@ pub fn declared(image: &[u8], after_interface: usize, index: usize) -> Option<De
 /// Scalar record execution supports Int, Decimal, Quantity, Bool, String,
 /// bytes, Name and Unit. The ledger must bind a record of the same embedded tag.
 pub fn record_type(tag: u8) -> bool;
+/// After authenticated scalar selection, return the sole one-node KRV1
+/// tag if the name and the entry's access hints are valid. The guest's
+/// value or the presence of an opening row cannot select the type.
+pub fn scalar_tag(image: &[u8], after_interface: usize) -> Option<u8>;
+
 /// After authenticated scalar selection, inspect the complete entry hints
 /// under either header layout. A different record tag returns Unavailable.
 /// Write describes hint coverage. The admitted service set still limits
@@ -276,7 +281,8 @@ pub fn state_reader_interface(
     selector_size: usize,
 ) -> Option<PublicInterface>;
 
-/// Bind the state_reader_interface shape with at least one wildcard or
+/// Bind the Unit entry with one declared scalar supported by record_type
+/// (Iroha 07ff34887b contract_typed), with at least one wildcard or
 /// state key in the write list. Rust a1fce15b31 accepts an empty read list
 /// in this case. A read-only wildcard never covers a write. The caller
 /// checks bytecode, namespace policy and actual typed records separately.

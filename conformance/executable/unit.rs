@@ -119,7 +119,10 @@ impl Cases {
             "other_write_key" => {
                 manifest.entrypoints.as_mut().unwrap()[0].write_keys[0] = "*".into()
             }
-            "other_state_type" => manifest.states.as_mut().unwrap()[0].type_name = "int".into(),
+            "other_state_type" => {
+                let ty = &mut manifest.states.as_mut().unwrap()[0].type_name;
+                *ty = if ty == "int" { "bool" } else { "int" }.into();
+            }
             "other_read_key" => manifest.entrypoints.as_mut().unwrap()[0].read_keys[0] = "*".into(),
             "other_errors" => manifest.error_types = None,
             _ => {}
@@ -183,7 +186,22 @@ impl Cases {
             let call = &loaded.contract_interface().callables[0];
             self.size(call.frame_bytes as usize);
             if self.state.is_some() {
-                self.bytes(loaded.contract_interface().states[0].name.as_bytes());
+                let state = &loaded.contract_interface().states[0];
+                self.bytes(state.name.as_bytes());
+                if matches!(self.state, Some(StateProbe::Write)) {
+                    use ivm::EmbeddedStateType as Ty;
+                    self.out.push(match &state.ty {
+                        Ty::Int => 0,
+                        Ty::Decimal => 1,
+                        Ty::Quantity => 2,
+                        Ty::Bool => 3,
+                        Ty::String => 4,
+                        Ty::Bytes => 5,
+                        Ty::Name => 12,
+                        Ty::Unit => 20,
+                        _ => panic!("expected a scalar writer"),
+                    });
+                }
             }
             if let Some(ty) = self.result {
                 self.size(call.argument_word_count().unwrap());
@@ -836,6 +854,25 @@ fn writer_cases() -> io::Result<()> {
     cases.check("missing_trace_bound", &missing, "run", false);
     let mismatch = rewrite(cycle, |c| c.features_bitmap = 0);
     cases.check("trace_feature_mismatch", &mismatch, "run", false);
+
+    // These are the actual deployment bytes from contract_typed at 07ff34887b.
+    for image in [
+        include_bytes!("state-bytes-write.to").as_slice(),
+        include_bytes!("state-decimal-arithmetic.to").as_slice(),
+        include_bytes!("state-decimal-divide.to").as_slice(),
+        include_bytes!("state-decimal-write.to").as_slice(),
+        include_bytes!("state-int-arithmetic.to").as_slice(),
+        include_bytes!("state-int-divide.to").as_slice(),
+        include_bytes!("state-int-write.to").as_slice(),
+        include_bytes!("state-name-write.to").as_slice(),
+        include_bytes!("state-quantity-write.to").as_slice(),
+        include_bytes!("state-string-write.to").as_slice(),
+        include_bytes!("state-unit-write.to").as_slice(),
+    ] {
+        cases.check("scalar", image, "run", true);
+        cases.check("signature", image, "run", false);
+        cases.check("other_state_type", image, "run", false);
+    }
 
     // Typed Boolean writes count the same slot after SET and again after DEL.
     let count = include_bytes!("state-count-write.to");

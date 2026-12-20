@@ -255,7 +255,9 @@ fn permitted(services: Services, number: u32) -> bool {
         Services::StateReader => number == 0x10031 || number == 0x10032,
         Services::StateWriter => number == 2
             || (number >= 0x50 && number <= 0x52)
-            || (number >= 0x10031 && number <= 0x10033),
+            || (number >= 0x10031 && number <= 0x10033)
+            || (number >= 0x10100 && number <= 0x1011a)
+            || (number >= 0x10120 && number <= 0x10130),
     }
 }
 
@@ -537,7 +539,27 @@ fn state_reader_is_explicit_and_excludes_effects_even_after_halt() {
 }
 
 #[test]
-fn state_writer_permits_only_scalar_state_calls() {
+fn state_writer_numeric_services_are_bounded() {
+    let allow10100 = permitted(Services::StateWriter, 0x10100);
+    assert allow10100;
+    let allow1011a = permitted(Services::StateWriter, 0x1011a);
+    assert allow1011a;
+    let deny1011b = permitted(Services::StateWriter, 0x1011b);
+    assert !deny1011b;
+    let deny1011f = permitted(Services::StateWriter, 0x1011f);
+    assert !deny1011f;
+    let allow10120 = permitted(Services::StateWriter, 0x10120);
+    assert allow10120;
+    let allow10130 = permitted(Services::StateWriter, 0x10130);
+    assert allow10130;
+    let deny10131 = permitted(Services::StateWriter, 0x10131);
+    assert !deny10131;
+    let deny10105 = permitted(Services::StateReader, 0x10105);
+    assert !deny10105;
+}
+
+#[test]
+fn state_writer_permits_scalar_state_calls() {
     let mut code = [0u8, 0, 0, 0x49, 0x50, 0, 0, 0x60, 0, 0x40, 0, 0x48];
     let get = protected_words(&code, 0, 12, Services::StateWriter);
     code[4] = 0x51;
