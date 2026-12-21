@@ -1584,7 +1584,13 @@ fn mixed_descriptor_does_not_widen_the_baseline_boolean_binding() {
     let mut out = Arguments { start: 10, end: 20, words: 1 };
     let baseline = bool_arguments(&bytes, &entry, &call, &mut out);
     assert !baseline && out.start == 10 && out.end == 20 && out.words == 1;
-    let opened = typed_arguments(&bytes, &entry, &call);
+    let opened = public_arguments(&bytes, &entry, &call, PublicKind::Unit);
+    // The nominal schema and parameter declaration still name an Int.
+    // A CALL table with an inline Bool at that position must fail.
+    let mut swapped = bytes;
+    swapped[138] = 3;
+    let wrong_order = public_arguments(&swapped, &entry, &call, PublicKind::Unit);
+    assert wrong_order == None;
     match opened {
         Some(bound) => {
             assert bound.integers == 5 && bound.args.words == 3;
@@ -2230,10 +2236,9 @@ fn public_arguments(
     typed_arguments(&image, &entry, &call)
 }
 
-// Keep the reviewed writer narrower than the stateless public argument
-// profile. Its signed descriptor, CALL schema and parameter names have
-// already been checked by typed_arguments. Neither a Boolean map nor a
-// group of scalars opens as one Boolean slot.
+// typed_arguments has already checked the declaration, nominal schema
+// and CALL table in order. A Bool State slot constrains what can be
+// stored, independently of the types of the writer's parameters.
 fn arguments_allowed(
     image: &[u8],
     cntr: &Fields,
@@ -2243,11 +2248,7 @@ fn arguments_allowed(
     if state == PublicState::Empty || bound.args.words == 0 {
         return true;
     }
-    if state != PublicState::Writer
-        || bound.args.words != 1
-        || bound.integers != 0
-        || image.len() < 48
-        || image[6] != 0 {
+    if state != PublicState::Writer || bound.args.words > 16 || image.len() < 48 || image[6] != 0 {
         return false;
     }
     match scalar_field(&image, &cntr) {
@@ -2553,7 +2554,7 @@ pub fn unit_interface(
 }
 
 #[test]
-fn only_a_single_boolean_writer_can_take_a_state_argument() {
+fn a_boolean_slot_writer_can_take_ordered_scalar_parameters() {
     // One EmbeddedStateDescriptor named balance with the Bool leaf.
     let slot = b"\x01\x00\x00\x00\x00\x00\x00\x00\x13\x08\x07balance\x09\x01\x00\x00\x00\x00\x00\x00\x00\x03";
     let mut image = [0u8; 76];
@@ -2573,10 +2574,15 @@ fn only_a_single_boolean_writer_can_take_a_state_argument() {
     let reader = arguments_allowed(&image, &cntr, PublicState::Reader, input);
     input.integers = 1;
     let integer = arguments_allowed(&image, &cntr, PublicState::Writer, input);
-    input.integers = 0;
     input.args.words = 2;
-    let pair = arguments_allowed(&image, &cntr, PublicState::Writer, input);
-    input.args.words = 1;
+    let int_first = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    input.integers = 2;
+    let bool_first = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    input.args.words = 16;
+    let full = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    input.args.words = 17;
+    let too_many = arguments_allowed(&image, &cntr, PublicState::Writer, input);
+    input.args.words = 2;
     image[6] = 1;
     let trace = arguments_allowed(&image, &cntr, PublicState::Writer, input);
     image[6] = 0;
@@ -2587,7 +2593,8 @@ fn only_a_single_boolean_writer_can_take_a_state_argument() {
     let group = arguments_allowed(&image, &cntr, PublicState::Writer, input);
     input.args.words = 0;
     let empty = arguments_allowed(&image, &cntr, PublicState::Writer, input);
-    assert writer && !reader && !integer && !pair && !trace && !other && !group && empty;
+    assert writer && integer && int_first && bool_first && full && !too_many;
+    assert !reader && !trace && !other && !group && empty;
 }
 
 #[test]

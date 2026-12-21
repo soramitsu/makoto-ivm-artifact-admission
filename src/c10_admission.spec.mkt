@@ -144,8 +144,9 @@ pub fn identity_service(number: u32) -> bool;
 /// Authenticate a State writer with one to sixteen scalars or a single
 /// Boolean-key map with a scalar value following the signed projection
 /// rules of contract_binding::state_writer_interface. Retain its signed
-/// public cycle bound. For a Boolean argument retain one word and the
-/// exact compact schema span for metered preparation on each call.
+/// public cycle bound. For a parameterized scalar writer retain one word
+/// per Bool or Int and the exact compact schema span for metered
+/// preparation on each call (Iroha ledger-cross-owners-typed).
 /// The writer can read the block height (0x10021)
 /// and transaction time in milliseconds (0x10022 and 0xa8) from the invocation
 /// host, as in the Rust block-clock probe. Allow ABORT (0x02), CONTRACT_ABORT (0x04), STATE_GET,

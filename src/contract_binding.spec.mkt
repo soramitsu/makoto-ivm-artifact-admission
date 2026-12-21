@@ -298,11 +298,13 @@ pub fn state_reader_interface(
 /// state key in the write list. Rust a1fce15b31 accepts an empty read list
 /// in this case. A read-only wildcard never covers a write. The caller
 /// checks bytecode, namespace policy and actual typed records separately.
-/// A nontraced writer declaring a single Bool scalar can take one
-/// Bool argument as in the Rust block-argument-write guest. Require the
-/// same parameter, nominal schema, CS1 and signed projection agreement as
-/// public_interface. Only the caller can check the actual signed argument
-/// record and any transaction review against that immutable schema.
+/// A nontraced writer declaring a single Bool scalar can take up to
+/// sixteen ordered Bool and Int parameters. The State type does not
+/// prescribe the input types. Bind names, nominal schema, CS1 leaves
+/// and signed projection exactly as for public_interface. Rust
+/// ledger-cross-owners-typed signs (Bool, Int) and (Int, Bool) for
+/// two writers. The caller checks each record and any review against
+/// that particular entry's schema before execution.
 /// All other writers take zero arguments.
 /// A writer may declare the public trace bound (header mode 1, nonzero
 /// cycles). Header, CNTR feature bitmap and signed manifest must agree.
