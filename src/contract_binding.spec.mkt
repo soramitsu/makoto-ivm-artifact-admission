@@ -37,7 +37,15 @@ pub fn select(
     selector: &[u8],
     selector_size: usize,
     out: &mut Selected,
-) -> Binding;
+) -> Binding
+    ensures (used > image.len() || used < 97) ==> result == Binding::BadImage
+    ensures result != Binding::Accepted ==> out == old(out)
+    ensures result == Binding::Accepted
+        ==> used <= image.len()
+            && signed_bytes <= manifest.len()
+            && 97 <= out.after_interface
+            && out.after_interface <= used
+            && out.cycles != 0;
 
 /// Original embedded schema coordinates and the exact number of public Boolean table words.
 #[derive(Copy)]
@@ -61,4 +69,32 @@ pub fn select_arguments(
     selector_size: usize,
     out: &mut Selected,
     arguments: &mut Arguments,
-) -> Binding;
+) -> Binding
+    ensures (used > image.len() || used < 97) ==> result == Binding::BadImage
+    ensures result != Binding::Accepted ==> out == old(out) && arguments == old(arguments)
+    ensures result == Binding::Accepted
+        ==> used <= image.len()
+            && signed_bytes <= manifest.len()
+            && 97 <= out.after_interface
+            && out.after_interface <= used
+            && out.cycles != 0
+            && 1 <= arguments.words
+            && arguments.words <= 16
+            && arguments.start < arguments.end
+            && arguments.end <= image.len();
+
+const NOTHING: Selected = Selected { after_interface: 0, cycles: 0 };
+const NO_ARGUMENTS: Arguments = Arguments { start: 0, end: 0, words: 0 };
+
+example select([0u8; 8], 8, [0u8; 8], 8, [0u8; 32], [0u8; 64], [0u8; 32], [0u8; 1], 1, NOTHING => NOTHING)
+    == Binding::BadImage;
+example select([0u8; 8], 8, [0u8; 8], 8, [0u8; 32], [0u8; 64], [0u8; 32], [0u8; 1], 1, NOTHING => NOTHING)
+    != Binding::Accepted;
+example select_arguments(
+    [0u8; 8], 8, [0u8; 8], 8, [0u8; 32], [0u8; 64], [0u8; 32], [0u8; 1], 1,
+    NOTHING => NOTHING, NO_ARGUMENTS => NO_ARGUMENTS,
+) == Binding::BadImage;
+example select_arguments(
+    [0u8; 8], 8, [0u8; 8], 8, [0u8; 32], [0u8; 64], [0u8; 32], [0u8; 1], 1,
+    NOTHING => NOTHING, NO_ARGUMENTS => NO_ARGUMENTS,
+) != Binding::Accepted;

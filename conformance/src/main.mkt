@@ -96,7 +96,7 @@ fn compare(image: &mut [u8]) -> u8
 }
 
 fn main() -> u8
-    uses io
+    uses io, alloc
 {
     compare(&mut scratch_bytes(1048625))
 }

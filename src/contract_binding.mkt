@@ -47,7 +47,9 @@ fn same(a: &[u8], at: usize, end: usize, b: &[u8], bt: usize, bend: usize) -> bo
     true
 }
 
-fn equals(data: &[u8], row: &Fields, index: usize, expected: &[u8]) -> bool {
+fn equals(data: &[u8], row: &Fields, index: usize, expected: &[u8]) -> bool
+    requires index < 14
+{
     same(&data, row.start[index], row.end[index], &expected, 0, expected.len())
 }
 
@@ -70,10 +72,17 @@ fn frame_at(data: &[u8], first: usize, end: usize, schema: &[u8; 16]) -> bool {
     payload_size == Some((end - first - 40) as u64) && stored == observed
 }
 
-fn single(data: &[u8], row: &Fields, index: usize) -> Option<Span> {
+fn single(data: &[u8], row: &Fields, index: usize) -> Option<Span>
+    requires index < 14
+    ensures match result {
+        Some(s) => s.start <= s.end && s.end <= data.len(),
+        None => true,
+    }
+{
     let a = row.start[index];
     let e = row.end[index];
-    if e - a < 8 || byteorder::read_uint(&data, a, e, 8, Endian::Little) != Some(1) {
+    // Rows from fields() are ordered and lie inside their data.
+    if a > e || e - a < 8 || byteorder::read_uint(&data, a, e, 8, Endian::Little) != Some(1) {
         return None;
     }
     let body = match payload::read_field(&data, a + 8, e, Layout::Compact) {
@@ -88,10 +97,16 @@ fn single(data: &[u8], row: &Fields, index: usize) -> Option<Span> {
     Some(body)
 }
 
-fn present(data: &[u8], row: &Fields, index: usize) -> Option<Span> {
+fn present(data: &[u8], row: &Fields, index: usize) -> Option<Span>
+    requires index < 14
+    ensures match result {
+        Some(s) => s.start <= s.end && s.end <= data.len(),
+        None => true,
+    }
+{
     let a = row.start[index];
     let e = row.end[index];
-    if e <= a || data[a] != 1 {
+    if e <= a || e > data.len() || data[a] != 1 {
         return None;
     }
     let body = match payload::read_field(&data, a + 1, e, Layout::Compact) {
@@ -113,7 +128,9 @@ fn projected(
     manifest: &[u8],
     signed: &Fields,
     index: usize,
-) -> bool {
+) -> bool
+    requires field < 14 && index < 14
+{
     let v = match present(&manifest, &signed, index) {
         Some(w) => w,
         None => {
@@ -123,7 +140,13 @@ fn projected(
     same(&image, cntr.start[field], cntr.end[field], &manifest, v.start, v.end)
 }
 
-fn string_span(data: &[u8], row: &Fields, index: usize) -> Option<Span> {
+fn string_span(data: &[u8], row: &Fields, index: usize) -> Option<Span>
+    requires index < 14
+    ensures match result {
+        Some(s) => s.start <= s.end && s.end <= data.len(),
+        None => true,
+    }
+{
     let v = match payload::read_field(&data, row.start[index], row.end[index], Layout::Compact) {
         Some(w) => w,
         None => {
@@ -155,7 +178,9 @@ fn listed(data: &[u8], value: Span, names: &[u8]) -> bool {
     false
 }
 
-fn identifier(data: &[u8], string: Span, entrypoint: bool) -> bool {
+fn identifier(data: &[u8], string: Span, entrypoint: bool) -> bool
+    ensures result ==> string.start < string.end && string.end <= data.len()
+{
     if string.start >= string.end || string.end > data.len() {
         return false;
     }
@@ -226,7 +251,10 @@ fn unit_result_callable(image: &[u8], row: &Fields) -> bool {
 
 // Check the source names against both original descriptor sequences and the exact CS1
 // callable type. The compact CALL record uses two bytes (Leaf, Bool) for each field.
-fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Arguments) -> bool {
+fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Arguments) -> bool
+    ensures !result ==> out == old(out)
+    ensures result ==> 1 <= out.words && out.words <= 16 && out.start < out.end && out.end <= image.len()
+{
     let schema = match present(&image, &entry, 3) {
         Some(v) => v,
         None => {
@@ -261,7 +289,8 @@ fn bool_arguments(image: &[u8], entry: &Fields, call: &Fields, out: &mut Argumen
     let c = call.start[2];
     let end = call.end[2];
     let magic = [67u8, 83, 49, 0];
-    if end - c != 12 + 2 * (count as usize)
+    if c > end
+        || end - c != 12 + 2 * (count as usize)
         || !same(&image, c, c + 4, &magic, 0, 4)
         || byteorder::read_uint(&image, c + 4, end, 8, Endian::Little) != Some(count) {
         return false;
@@ -359,7 +388,13 @@ fn selected(
     selector_size: usize,
     typed: bool,
     arguments: &mut Arguments,
-) -> Binding {
+) -> Binding
+    ensures result == Binding::Accepted && typed
+        ==> 1 <= arguments.words
+            && arguments.words <= 16
+            && arguments.start < arguments.end
+            && arguments.end <= image.len()
+{
     let cntr = match fields(&image, 97, end, 14) {
         Some(v) => v,
         None => {
@@ -513,7 +548,21 @@ fn authenticate(
     out: &mut Selected,
     typed: bool,
     arguments: &mut Arguments,
-) -> Binding {
+) -> Binding
+    ensures (used > image.len() || used < 97) ==> result == Binding::BadImage
+    ensures result != Binding::Accepted ==> out == old(out) && arguments == old(arguments)
+    ensures result == Binding::Accepted
+        ==> used <= image.len()
+            && signed_bytes <= manifest.len()
+            && 97 <= out.after_interface
+            && out.after_interface <= used
+            && out.cycles != 0
+    ensures result == Binding::Accepted && typed
+        ==> 1 <= arguments.words
+            && arguments.words <= 16
+            && arguments.start < arguments.end
+            && arguments.end <= image.len()
+{
     let mut header = Header {
         metadata: Metadata { major: 0, minor: 0, mode: 0, cycles: 0, abi_version: 0 },
         header_len: 0,
@@ -614,17 +663,6 @@ fn authenticate(
     Binding::Accepted
 }
 
-#[test]
-fn selected_source_names_obey_their_own_namespaces() {
-    let name = b"amount";
-    let bounds = Span { start: 0, end: 6 };
-    let ty = identifier(&name, bounds, false);
-    let value = identifier(&name, bounds, true);
-    let keyword = b"return";
-    let reserved = identifier(&keyword, bounds, true);
-    assert !ty && value && !reserved;
-}
-
 pub fn select(
     image: &[u8],
     used: usize,
@@ -682,144 +720,61 @@ pub fn select_arguments(
     )
 }
 
-#[test]
-fn boolean_shape_binds_both_names_and_the_call_schema_before_publishing_coordinates() {
-    // Original compact fields from a Rust-verified Kotoage entry with two public Boolean parameters.
-    let mut bytes = [
-        2u8,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        12,
-        5,
-        4,
-        102,
-        108,
-        97,
-        103,
-        5,
-        4,
-        98,
-        111,
-        111,
-        108,
-        13,
-        6,
-        5,
-        114,
-        101,
-        97,
-        100,
-        121,
-        5,
-        4,
-        98,
-        111,
-        111,
-        108,
-        1,
-        64,
-        63,
-        2,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        26,
-        5,
-        4,
-        102,
-        108,
-        97,
-        103,
-        19,
-        18,
-        1,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        9,
-        5,
-        0,
-        0,
-        0,
-        4,
-        3,
-        0,
-        0,
-        0,
-        27,
-        6,
-        5,
-        114,
-        101,
-        97,
-        100,
-        121,
-        19,
-        18,
-        1,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        9,
-        5,
-        0,
-        0,
-        0,
-        4,
-        3,
-        0,
-        0,
-        0,
-        67,
-        83,
-        49,
-        0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        5,
-        3,
-        5,
-        3,
-    ];
-    let mut entry = Fields { start: [0usize; 14], end: [0usize; 14] };
-    let mut call = Fields { start: [0usize; 14], end: [0usize; 14] };
-    entry.start[2] = 0;
-    entry.end[2] = 35;
-    entry.start[3] = 35;
-    entry.end[3] = 101;
-    call.start[2] = 101;
-    call.end[2] = bytes.len();
-    let mut out = Arguments { start: 0, end: 0, words: 0 };
-    let accepted = bool_arguments(&bytes, &entry, &call, &mut out);
-    assert accepted && out.words == 2 && out.start < out.end;
-    let last = bytes.len() - 1;
-    bytes[last] = 2;
-    let wrong_callable = bool_arguments(&bytes, &entry, &call, &mut out);
-    bytes[last] = 3;
-    bytes[11] = 98;
-    let renamed = bool_arguments(&bytes, &entry, &call, &mut out);
-    assert !wrong_callable && !renamed;
-}
+const AMOUNT: [u8; 6] = b"amount";
+const RETURN: [u8; 6] = b"return";
+const WHOLE: Span = Span { start: 0, end: 6 };
+
+// Source names obey their own namespaces.
+example identifier(AMOUNT, WHOLE, false) == false;
+example identifier(AMOUNT, WHOLE, true) == true;
+example identifier(RETURN, WHOLE, true) == false;
+example identifier(AMOUNT, Span { start: 6, end: 6 }, true) != true;
+
+// Original compact fields from a Rust-verified Kotoage entry with two public Boolean parameters.
+const SHAPE: [u8; 117] = [
+    2, 0, 0, 0, 0, 0, 0, 0, 12, 5, 4, 102, 108, 97, 103, 5,
+    4, 98, 111, 111, 108, 13, 6, 5, 114, 101, 97, 100, 121, 5, 4, 98,
+    111, 111, 108, 1, 64, 63, 2, 0, 0, 0, 0, 0, 0, 0, 26, 5,
+    4, 102, 108, 97, 103, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9,
+    5, 0, 0, 0, 4, 3, 0, 0, 0, 27, 6, 5, 114, 101, 97, 100,
+    121, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0,
+    4, 3, 0, 0, 0, 67, 83, 49, 0, 2, 0, 0, 0, 0, 0, 0,
+    0, 5, 3, 5, 3,
+];
+// The same bytes with another callable word, and with one of the two field names changed.
+const SHAPE_WRONG_CALLABLE: [u8; 117] = [
+    2, 0, 0, 0, 0, 0, 0, 0, 12, 5, 4, 102, 108, 97, 103, 5,
+    4, 98, 111, 111, 108, 13, 6, 5, 114, 101, 97, 100, 121, 5, 4, 98,
+    111, 111, 108, 1, 64, 63, 2, 0, 0, 0, 0, 0, 0, 0, 26, 5,
+    4, 102, 108, 97, 103, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9,
+    5, 0, 0, 0, 4, 3, 0, 0, 0, 27, 6, 5, 114, 101, 97, 100,
+    121, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0,
+    4, 3, 0, 0, 0, 67, 83, 49, 0, 2, 0, 0, 0, 0, 0, 0,
+    0, 5, 3, 5, 2,
+];
+const SHAPE_RENAMED: [u8; 117] = [
+    2, 0, 0, 0, 0, 0, 0, 0, 12, 5, 4, 98, 108, 97, 103, 5,
+    4, 98, 111, 111, 108, 13, 6, 5, 114, 101, 97, 100, 121, 5, 4, 98,
+    111, 111, 108, 1, 64, 63, 2, 0, 0, 0, 0, 0, 0, 0, 26, 5,
+    4, 102, 108, 97, 103, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9,
+    5, 0, 0, 0, 4, 3, 0, 0, 0, 27, 6, 5, 114, 101, 97, 100,
+    121, 19, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9, 5, 0, 0, 0,
+    4, 3, 0, 0, 0, 67, 83, 49, 0, 2, 0, 0, 0, 0, 0, 0,
+    0, 5, 3, 5, 3,
+];
+const SHAPE_ENTRY: Fields = Fields {
+    start: [0, 0, 0, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    end: [0, 0, 35, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+};
+const SHAPE_CALL: Fields = Fields {
+    start: [0, 0, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    end: [0, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+};
+const NO_WORDS: Arguments = Arguments { start: 0, end: 0, words: 0 };
+const TWO_WORDS: Arguments = Arguments { start: 37, end: 101, words: 2 };
+
+// The Boolean shape binds both names and the call schema before publishing coordinates.
+example bool_arguments(SHAPE, SHAPE_ENTRY, SHAPE_CALL, NO_WORDS => TWO_WORDS) == true;
+example bool_arguments(SHAPE_WRONG_CALLABLE, SHAPE_ENTRY, SHAPE_CALL, TWO_WORDS => TWO_WORDS) == false;
+example bool_arguments(SHAPE_RENAMED, SHAPE_ENTRY, SHAPE_CALL, TWO_WORDS => TWO_WORDS) == false;
+example bool_arguments(SHAPE, SHAPE_ENTRY, SHAPE_CALL, NO_WORDS => NO_WORDS) != true;

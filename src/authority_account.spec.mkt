@@ -1,8 +1,52 @@
 use payload::Layout;
 
 
+const ACCOUNT_ID: [u8; 16] = [
+    0x60, 0xe8, 0x14, 0x73, 0xae, 0xd0, 0xa1, 0x27,
+    0x6f, 0x1c, 0x57, 0x76, 0xd0, 0xf6, 0x9c, 0x38,
+];
+
 /// Type fingerprint of the canonical domainless AccountId.
-pub fn schema() -> [u8; 16];
+pub fn schema() -> [u8; 16]
+    ensures result == ACCOUNT_ID;
 
 /// Write the canonical typed frame of a Single Ed25519 AccountId.
-pub fn encode(key: [u8; 32], out: &mut [u8]) -> Option<usize>;
+/// Fewer than 119 bytes of room leave the destination unchanged.
+pub fn encode(key: [u8; 32], out: &mut [u8]) -> Option<usize>
+    ensures match result {
+        Some(n) => n == 119 && out.len() >= 119,
+        None => out.len() < 119 && out == old(out),
+    };
+
+const NO_KEY: [u8; 32] = [0u8; 32];
+const SAMPLE_KEY: [u8; 32] = [
+    89, 124, 201, 130, 145, 83, 213, 79, 100, 58, 32, 1, 118, 193, 69, 187,
+    121, 226, 108, 63, 222, 200, 104, 40, 63, 86, 10, 211, 175, 49, 211, 24,
+];
+const SAMPLE_FRAME: [u8; 119] = [
+    78, 82, 84, 48, 0, 0, 96, 232, 20, 115, 174, 208, 161, 39, 111, 28,
+    87, 118, 208, 246, 156, 56, 0, 79, 0, 0, 0, 0, 0, 0, 0, 19,
+    45, 184, 126, 80, 162, 126, 6, 2, 0, 0, 0, 0, 74, 33, 0, 0,
+    0, 0, 0, 0, 0, 1, 0, 1, 89, 1, 124, 1, 201, 1, 130, 1,
+    145, 1, 83, 1, 213, 1, 79, 1, 100, 1, 58, 1, 32, 1, 1, 1,
+    118, 1, 193, 1, 69, 1, 187, 1, 121, 1, 226, 1, 108, 1, 63, 1,
+    222, 1, 200, 1, 104, 1, 40, 1, 63, 1, 86, 1, 10, 1, 211, 1,
+    175, 1, 49, 1, 211, 1, 24,
+];
+const NO_KEY_FRAME: [u8; 119] = [
+    78, 82, 84, 48, 0, 0, 96, 232, 20, 115, 174, 208, 161, 39, 111, 28,
+    87, 118, 208, 246, 156, 56, 0, 79, 0, 0, 0, 0, 0, 0, 0, 92,
+    103, 241, 128, 225, 83, 244, 255, 2, 0, 0, 0, 0, 74, 33, 0, 0,
+    0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0,
+];
+
+example schema() == ACCOUNT_ID;
+example schema() != [0u8; 16];
+example encode(NO_KEY, [7u8; 118] => [7u8; 118]) == None;
+example encode(NO_KEY, [7u8; 118] => [7u8; 118]) != Some(119);
+example encode(SAMPLE_KEY, [0u8; 119] => SAMPLE_FRAME) == Some(119);
+example encode(NO_KEY, [0u8; 119] => NO_KEY_FRAME) == Some(119);

@@ -29,15 +29,88 @@ pub fn check(
     used: usize,
     after_interface: usize,
     out: &mut Section,
-) -> LiteralStatus;
+) -> LiteralStatus
+    ensures (used > image.len() || used < 48) ==> result == LiteralStatus::InvalidHeader
+    ensures result != LiteralStatus::Checked ==> out == old(out)
+    ensures result == LiteralStatus::Checked
+        ==> used <= image.len()
+            && out.count <= 65536
+            && after_interface <= out.data_start
+            && out.data_start <= out.data_end
+            && out.data_end <= out.code_start
+            && out.code_start <= used
+            && (used - out.code_start) % 4 == 0;
 
 /// Check the generic standalone loader's literal directory.
 /// This authenticates nominal TLV framing and digest, or the scalar width, over the original bytes.
 /// The generic Rust loader accepts an opaque nominal payload. Deployable contracts use check().
 pub fn generic_directory(
     profile: Profile, image: &[u8], used: usize, header_len: usize, out: &mut Section,
-) -> LiteralStatus;
+) -> LiteralStatus
+    ensures (used > image.len() || used < 48) ==> result == LiteralStatus::InvalidHeader
+    ensures result != LiteralStatus::Checked ==> out == old(out)
+    ensures result == LiteralStatus::Checked
+        ==> used <= image.len()
+            && out.count <= 65536
+            && header_len <= out.data_start
+            && out.data_start <= out.data_end
+            && out.data_end <= out.code_start
+            && out.code_start <= used
+            && (used - out.code_start) % 4 == 0;
 
 /// Check every indexed opcode after the loader's syscall admission, including words following HALT.
 /// The directory must have been validated against the same original immutable image.
-pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section) -> bool;
+pub fn references(image: &[u8], used: usize, after_interface: usize, s: Section) -> bool
+    ensures result
+        ==> after_interface <= s.code_start
+            && s.code_start <= used
+            && used <= image.len()
+            && (used - s.code_start) % 4 == 0
+            && s.count <= 65536
+            && (s.count == 0 || after_interface + 16 + 8 * s.count <= s.code_start);
+
+// An encoded C10 header with one zero code word, and the same program with an indexed
+// literal load in that word.
+const RAW: [u8; 52] = [
+    73, 86, 77, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    189, 213, 24, 143, 186, 40, 246, 100, 164, 198, 114, 116, 105, 52, 69, 14,
+    241, 170, 74, 46, 83, 254, 63, 58, 84, 51, 234, 15, 247, 61, 216, 73,
+    0, 0, 0, 0,
+];
+const RAW_REFERENCE: [u8; 52] = [
+    73, 86, 77, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    189, 213, 24, 143, 186, 40, 246, 100, 164, 198, 114, 116, 105, 52, 69, 14,
+    241, 170, 74, 46, 83, 254, 63, 58, 84, 51, 234, 15, 247, 61, 216, 73,
+    0, 0, 0, 53,
+];
+// An encoded baseline header followed by zero words, and by a contract-interface marker.
+const STANDALONE: [u8; 60] = [
+    73, 86, 77, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 117, 49, 180, 93, 217, 215, 154, 171, 195, 160, 246, 74, 179, 10, 5,
+    58, 248, 71, 223, 226, 72, 7, 140, 255, 131, 154, 178, 225, 78, 50, 97,
+    167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const STANDALONE_CONTRACT: [u8; 60] = [
+    73, 86, 77, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 117, 49, 180, 93, 217, 215, 154, 171, 195, 160, 246, 74, 179, 10, 5,
+    58, 248, 71, 223, 226, 72, 7, 140, 255, 131, 154, 178, 225, 78, 50, 97,
+    167, 67, 78, 84, 82, 0, 0, 0, 0, 0, 0, 0,
+];
+const UNSET: Section = Section { count: 9, data_start: 9, data_end: 9, code_start: 9 };
+const RAW_CODE: Section = Section { count: 0, data_start: 48, data_end: 48, code_start: 48 };
+const STANDALONE_CODE: Section = Section { count: 0, data_start: 49, data_end: 49, code_start: 49 };
+
+example check(Profile::C10AbiV1, RAW, 52, 48, UNSET => RAW_CODE) == LiteralStatus::Checked;
+example check(Profile::C10AbiV1, RAW_REFERENCE, 52, 48, RAW_CODE => RAW_CODE) == LiteralStatus::InvalidReference;
+example check(Profile::C10RuntimeLifecycle, RAW_REFERENCE, 52, 48, RAW_CODE => RAW_CODE) == LiteralStatus::InvalidHeader;
+example check(Profile::C10AbiV1, RAW, 53, 48, UNSET => UNSET) != LiteralStatus::Checked;
+example check(Profile::C10AbiV1, RAW_REFERENCE, 52, 48, UNSET => RAW_CODE) != LiteralStatus::InvalidReference;
+example generic_directory(Profile::BaselineAbiV1, STANDALONE, 53, 49, UNSET => STANDALONE_CODE) == LiteralStatus::Checked;
+example generic_directory(Profile::BaselineAbiV1, STANDALONE, 53, 50, STANDALONE_CODE => STANDALONE_CODE)
+    == LiteralStatus::InvalidSections;
+example generic_directory(Profile::BaselineAbiV1, STANDALONE_CONTRACT, 57, 49, STANDALONE_CODE => STANDALONE_CODE)
+    == LiteralStatus::InvalidSections;
+example generic_directory(Profile::BaselineAbiV1, STANDALONE, 61, 49, UNSET => UNSET) != LiteralStatus::Checked;
+example references(RAW, 52, 48, RAW_CODE) == true;
+example references(RAW_REFERENCE, 52, 48, RAW_CODE) == false;
+example references(RAW, 53, 48, RAW_CODE) != true;
