@@ -1,18 +1,7 @@
 use program_header::Profile;
 use literal_admission::Section;
 use literal_admission::LiteralStatus;
-fn byte() -> u8
-    uses io
-{
-    match read_byte() {
-        Some(v) => v,
-        None => {
-            assert false;
-            0
-        }
-    }
-}
-fn size() -> usize
+fn size() -> Option<usize>
     uses io
 {
     let mut n: usize = 0;
@@ -20,21 +9,24 @@ fn size() -> usize
     while i < 4
         decreases 4 - i
     {
-        n |= (byte() as usize) << (8 * i) as u32;
+        let b = match read_byte() { Some(v) => v, None => { return None; } };
+        n |= (b as usize) << (8 * i) as u32;
         i += 1;
     }
-    n
+    Some(n)
 }
-fn fill(out: &mut [u8], used: usize)
+fn fill(out: &mut [u8], used: usize) -> bool
+    requires used <= out.len()
     uses io
 {
     let mut i: usize = 0;
     while i < used
         decreases used - i
     {
-        out[i] = byte();
+        out[i] = match read_byte() { Some(v) => v, None => { return false; } };
         i += 1;
     }
+    true
 }
 fn profile(id: u8) -> Profile {
     match id {
@@ -49,25 +41,28 @@ fn compare(image: &mut [u8]) -> u8
     uses io
 {
     let mut number: usize = 0;
-    let mut cmd = byte();
+    let mut cmd = match read_byte() { Some(v) => v, None => { return 2; } };
     while cmd != 0 && number < 20000
         decreases 20000 - number
     {
+        if cmd > 3 { return 2; }
         number += 1;
-        let p = profile(byte());
-        let used = size();
-        let after = size();
+        let id = match read_byte() { Some(v) => v, None => { return 2; } };
+        let p = profile(id);
+        let used = match size() { Some(v) => v, None => { return 2; } };
+        let after = match size() { Some(v) => v, None => { return 2; } };
         if used > image.len() {
             return 2;
         }
-        fill(&mut image, used);
+        let read_image = fill(&mut image, used);
+        if !read_image { return 2; }
         let mut s = Section { count: 17, data_start: 13, data_end: 11, code_start: 7 };
         let status = literal_admission::check(p, &image, used, after, &mut s);
         let good = if cmd == 1 {
-            let count = size();
-            let start = size();
-            let end = size();
-            let code = size();
+            let count = match size() { Some(v) => v, None => { return 2; } };
+            let start = match size() { Some(v) => v, None => { return 2; } };
+            let end = match size() { Some(v) => v, None => { return 2; } };
+            let code = match size() { Some(v) => v, None => { return 2; } };
             status == LiteralStatus::Checked
                 && s.count == count
                 && s.data_start == start
@@ -90,7 +85,7 @@ fn compare(image: &mut [u8]) -> u8
             print_uint(number as u64);
             return 1;
         }
-        cmd = byte();
+        cmd = match read_byte() { Some(v) => v, None => { return 2; } };
     }
     if cmd == 0 { 0 } else { 2 }
 }
